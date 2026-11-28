@@ -1,8 +1,8 @@
 import { supabaseAdmin } from '@/lib/supabase-server';
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const PRIMARY_GROQ_MODEL = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
-const FALLBACK_GROQ_MODEL = 'llama-3.1-8b-instant';
+const PRIMARY_GROQ_MODEL = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b';
+const FALLBACK_GROQ_MODELS = ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
 
 export interface AdminAiMessage {
   role: 'user' | 'assistant';
@@ -628,42 +628,36 @@ export async function askAdminAi(
   ];
 
   const toolsUsed = new Set<string>();
-  let activeModel = PRIMARY_GROQ_MODEL;
+  const candidateModels = Array.from(
+    new Set([PRIMARY_GROQ_MODEL, ...FALLBACK_GROQ_MODELS].filter(Boolean))
+  );
+  let modelIdx = 0;
 
-  for (let step = 0; step < 5; step++) {
-    let res = await fetch(GROQ_CHAT_URL, {
+  const callGroq = (model: string) =>
+    fetch(GROQ_CHAT_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: activeModel,
+        model,
         messages,
         tools: GROQ_TOOLS,
         tool_choice: 'auto',
         temperature: 0.15,
-        max_tokens: 1024,
+        max_tokens: 2048,
       }),
     });
 
-    if ((res.status === 429 || res.status === 404) && activeModel !== FALLBACK_GROQ_MODEL) {
-      activeModel = FALLBACK_GROQ_MODEL;
-      res = await fetch(GROQ_CHAT_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: activeModel,
-          messages,
-          tools: GROQ_TOOLS,
-          tool_choice: 'auto',
-          temperature: 0.15,
-          max_tokens: 1024,
-        }),
-      });
+  for (let step = 0; step < 5; step++) {
+    let activeModel = candidateModels[modelIdx] || PRIMARY_GROQ_MODEL;
+    let res = await callGroq(activeModel);
+
+    while ((res.status === 429 || res.status === 404) && modelIdx + 1 < candidateModels.length) {
+      modelIdx += 1;
+      activeModel = candidateModels[modelIdx];
+      res = await callGroq(activeModel);
     }
 
     if (!res.ok) {
@@ -708,7 +702,7 @@ export async function askAdminAi(
 
   return {
     answer: 'Reached maximum tool-lookup steps before finalizing. Please try narrowing your question.',
-    model: activeModel,
+    model: candidateModels[modelIdx] || PRIMARY_GROQ_MODEL,
     toolsUsed: Array.from(toolsUsed),
   };
 }
