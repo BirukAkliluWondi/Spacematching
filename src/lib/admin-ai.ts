@@ -573,30 +573,34 @@ async function runToolCall(name: string, rawArgs: string): Promise<string> {
   } catch {}
 
   let result: any;
-  switch (name) {
-    case 'search_users':
-      result = await toolSearchUsers(args);
-      break;
-    case 'get_post_by_code':
-      result = await toolGetPostByCode(args);
-      break;
-    case 'list_recent_posts':
-      result = await toolListRecentPosts(args);
-      break;
-    case 'get_user_timeline':
-      result = await toolGetUserTimeline(args);
-      break;
-    case 'get_matches':
-      result = await toolGetMatches(args);
-      break;
-    case 'search_orders':
-      result = await toolSearchOrders(args);
-      break;
-    case 'get_platform_stats':
-      result = await toolGetPlatformStats();
-      break;
-    default:
-      result = { error: `Unknown tool: ${name}` };
+  try {
+    switch (name) {
+      case 'search_users':
+        result = await toolSearchUsers(args);
+        break;
+      case 'get_post_by_code':
+        result = await toolGetPostByCode(args);
+        break;
+      case 'list_recent_posts':
+        result = await toolListRecentPosts(args);
+        break;
+      case 'get_user_timeline':
+        result = await toolGetUserTimeline(args);
+        break;
+      case 'get_matches':
+        result = await toolGetMatches(args);
+        break;
+      case 'search_orders':
+        result = await toolSearchOrders(args);
+        break;
+      case 'get_platform_stats':
+        result = await toolGetPlatformStats();
+        break;
+      default:
+        result = { error: `Unknown tool: ${name}` };
+    }
+  } catch (err: any) {
+    result = { error: `Lookup error: ${err?.message || 'Database query failed'}` };
   }
   const serialized = JSON.stringify(result);
   return serialized.length > 6500 ? `${serialized.slice(0, 6500)}... [truncated]` : serialized;
@@ -670,7 +674,10 @@ export async function askAdminAi(
 
   const messages: any[] = [
     { role: 'system', content: systemPrompt },
-    ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+    ...history.slice(-4).map((m) => ({
+      role: m.role,
+      content: String(m.content || '').slice(0, 500),
+    })),
     { role: 'user', content: question.trim() },
   ];
 
@@ -680,42 +687,79 @@ export async function askAdminAi(
   );
   let modelIdx = 0;
 
-  const callGroq = (model: string) =>
-    fetch(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
+  const isRetryableStatus = (status: number) =>
+    status === 400 ||
+    status === 404 ||
+    status === 413 ||
+    status === 429 ||
+    (status >= 500 && status <= 599);
+
+  const callGroq = async (model: string): Promise<{ res: Response | null; networkErr?: any }> => {
+    try {
+      const payload: Record<string, any> = {
         model,
         messages,
         tools: GROQ_TOOLS,
         tool_choice: 'auto',
         temperature: 0.15,
         max_tokens: 2048,
-      }),
-    });
+      };
+      if (model.startsWith('openai/gpt-oss-')) {
+        payload.reasoning_effort = 'low';
+      }
+      const res = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000),
+      });
+      return { res };
+    } catch (networkErr: any) {
+      return { res: null, networkErr };
+    }
+  };
 
   for (let step = 0; step < 5; step++) {
     let activeModel = candidateModels[modelIdx] || PRIMARY_GROQ_MODEL;
-    let res = await callGroq(activeModel);
+    let attempt = await callGroq(activeModel);
 
     while (
-      (res.status === 429 || res.status === 404 || res.status === 413) &&
+      (!attempt.res || isRetryableStatus(attempt.res.status)) &&
       modelIdx + 1 < candidateModels.length
     ) {
       modelIdx += 1;
       activeModel = candidateModels[modelIdx];
-      res = await callGroq(activeModel);
+      attempt = await callGroq(activeModel);
     }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Groq API error (${res.status}): ${errText.slice(0, 240)}`);
+    if (!attempt.res) {
+      throw new Error(
+        `AI network timeout/error: ${attempt.networkErr?.message || 'Unable to reach Groq API.'}`
+      );
     }
 
-    const data: any = await res.json();
+    if (attempt.res.status === 429) {
+      await new Promise((r) => setTimeout(r, 1500));
+      attempt = await callGroq(activeModel);
+      if (!attempt.res) {
+        throw new Error('AI network error while retrying after rate limit.');
+      }
+    }
+
+    if (!attempt.res.ok) {
+      if (attempt.res.status === 429) {
+        throw new Error(
+          'Free Groq AI quota is temporarily busy (rate limit). Please wait ~15-20 seconds and ask again.'
+        );
+      }
+      const errText = await attempt.res.text().catch(() => '');
+      throw new Error(`Groq API error (${attempt.res.status}): ${errText.slice(0, 220)}`);
+    }
+
+    const data: any = await attempt.res.json();
     const msg = data?.choices?.[0]?.message;
     if (!msg) {
       throw new Error('Empty response returned by Groq API.');
@@ -723,9 +767,13 @@ export async function askAdminAi(
 
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (toolCalls.length === 0) {
-      const rawAnswer = String(msg.content || '').trim() || 'No response generated.';
+      const rawAnswer = String(msg.content || '').trim();
+      if (!rawAnswer && modelIdx + 1 < candidateModels.length) {
+        modelIdx += 1;
+        continue;
+      }
       return {
-        answer: sanitizeAdminAiAnswer(rawAnswer),
+        answer: sanitizeAdminAiAnswer(rawAnswer || 'No matching details could be summarized.'),
         model: activeModel,
         toolsUsed: Array.from(toolsUsed),
       };
@@ -755,7 +803,7 @@ export async function askAdminAi(
   }
 
   return {
-    answer: 'Reached maximum tool-lookup steps before finalizing. Please try narrowing your question.',
+    answer: 'Reached maximum lookup steps before finalizing. Please try a more specific question.',
     model: candidateModels[modelIdx] || PRIMARY_GROQ_MODEL,
     toolsUsed: Array.from(toolsUsed),
   };
@@ -763,12 +811,24 @@ export async function askAdminAi(
 
 export function formatAdminAiTelegramHtml(res: AdminAiResult): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeAnswer = esc(res.answer).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
   const friendlySources = res.toolsUsed.map((t) => FRIENDLY_TOOL_LABELS[t] || t);
+  const header = `<b>SpaceMatch Admin AI</b>\n\n`;
   const toolsFooter =
     friendlySources.length > 0
       ? `\n\n<i>Sources: ${esc(friendlySources.join(', '))}</i>`
       : '';
-  const combined = `<b>SpaceMatch Admin AI</b>\n\n${safeAnswer}${toolsFooter}`;
-  return combined.length > 4000 ? `${combined.slice(0, 3960)}...` : combined;
+  const maxBodyHtml = 3950 - header.length - toolsFooter.length;
+
+  let rawSliceLen = Math.min(res.answer.length, 3200);
+  let safeAnswer = '';
+  for (let i = 0; i < 6; i++) {
+    const candidateRaw =
+      rawSliceLen < res.answer.length
+        ? `${res.answer.slice(0, rawSliceLen).trimEnd()}\n\n... [truncated]`
+        : res.answer;
+    safeAnswer = esc(candidateRaw).replace(/\*\*([^\n*]+?)\*\*/g, '<b>$1</b>');
+    if (safeAnswer.length <= maxBodyHtml || rawSliceLen <= 400) break;
+    rawSliceLen = Math.max(400, Math.floor((rawSliceLen * maxBodyHtml) / safeAnswer.length) - 40);
+  }
+  return `${header}${safeAnswer}${toolsFooter}`;
 }
