@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { roommatesFeedCache } from '@/lib/cache';
+import { locationsOverlap } from '@/lib/locations';
 
 export async function GET(request: Request) {
   try {
@@ -67,9 +68,7 @@ export async function GET(request: Request) {
 
     let seekers = cachedPool.seekers;
     if (subcity && subcity !== 'all') {
-      seekers = seekers.filter((s) =>
-        s.preferred_subcity.some((sub: string) => String(sub).toLowerCase().includes(subcity))
-      );
+      seekers = seekers.filter((s) => locationsOverlap([subcity], s.preferred_subcity));
     }
 
     const offset = (page - 1) * limit;

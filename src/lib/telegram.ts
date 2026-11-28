@@ -12,6 +12,7 @@
  */
 
 import { supabaseAdmin } from '@/lib/supabase-server';
+import { normalizeLocationForHashtag } from '@/lib/locations';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -611,30 +612,6 @@ export function sanitizeContactDossier(input: {
 }
 
 /**
- * Standard mapping of Amharic subcity & neighborhood names to clean Latin names for hashtags.
- */
-const SUBCITY_AMHARIC_MAP: Record<string, string> = {
-  'ሜክሲኮ': 'Mexico',
-  'ቦሌ': 'Bole',
-  'ካዛንቺስ': 'Kazanchis',
-  'ሳርቤት': 'Sarbet',
-  'መገናኛ': 'Megenagna',
-  'ፒያሳ': 'Piassa',
-  'ሲኤምሲ': 'CMC',
-  'ገርጂ': 'Gerji',
-  'አራት ኪሎ': '4Kilo',
-  '4 ኪሎ': '4Kilo',
-  'አራዳ': 'Arada',
-  'ቂርቆስ': 'Kirkos',
-  'ጉለሌ': 'Gullele',
-  'ልደታ': 'Lideta',
-  'ኮልፌ': 'Kolfe',
-  'አቃቂ': 'Akaki',
-  'ንፋስ ስልክ': 'NifasSilk',
-  'አዲስ አበባ': 'AddisAbaba',
-};
-
-/**
  * Generates automated Telegram channel search hashtags matching the benchmark pattern:
  * e.g. #Mexico #LookingForRoom #FemaleRoommate #5k_10k
  * or   #Bole #RoomAvailable #AnyGender #10k_15k
@@ -648,34 +625,14 @@ export function generatePostHashtags(options: {
   budgetMax?: number | null;
   pricePerMonth?: number | null;
 }): string {
-  // 1. Location hashtag (#Mexico, #Bole, etc.)
+  // 1. Location hashtag (#Mexico, #Bole, #Hayahulet, etc.)
   let rawLoc = '';
   if (Array.isArray(options.locations) && options.locations.length > 0) {
     rawLoc = options.locations[0];
   } else if (typeof options.locations === 'string' && options.locations.trim()) {
     rawLoc = options.locations.split(',')[0];
   }
-  rawLoc = (rawLoc || '').trim();
-
-  let cleanLoc = '';
-  if (rawLoc.includes('/')) {
-    cleanLoc = rawLoc.split('/')[0].trim().replace(/[^a-zA-Z0-9]/g, '');
-  }
-
-  if (!cleanLoc) {
-    for (const [amh, eng] of Object.entries(SUBCITY_AMHARIC_MAP)) {
-      if (rawLoc.includes(amh)) {
-        cleanLoc = eng;
-        break;
-      }
-    }
-  }
-
-  if (!cleanLoc) {
-    cleanLoc = rawLoc.replace(/[^a-zA-Z0-9]/g, '');
-  }
-
-  if (!cleanLoc) cleanLoc = 'AddisAbaba';
+  const cleanLoc = normalizeLocationForHashtag(rawLoc);
   const locTag = `#${cleanLoc}`;
 
   // 2. Listing category hashtag

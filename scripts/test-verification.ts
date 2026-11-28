@@ -1,5 +1,6 @@
 import { validateVerhoeffChecksum, validateLuhnChecksum, validateFaydaStructure, generateVerhoeffCheckDigit } from '../src/lib/fayda-verification';
 import { parseBudgetRangeInput } from '../src/lib/telegram';
+import { parseCustomLocationsInput, locationsOverlap, normalizeLocationForHashtag } from '../src/lib/locations';
 
 console.log('--- Testing Verhoeff Checksum & Generation ---');
 // Generate a valid Verhoeff 16-digit number
@@ -64,5 +65,25 @@ for (const tc of testCases) {
     }
   }
 }
+
+console.log('\n--- Testing Custom Location Input & Alias Matching ---');
+const customOk = parseCustomLocationsInput('figa, old airport, አያት', ['Bole']);
+if (customOk.error || customOk.added.length !== 3 || customOk.merged[1] !== 'Figa' || customOk.merged[3] !== 'Ayat') {
+  throw new Error(`Custom location parse failed: ${JSON.stringify(customOk)}`);
+}
+
+const customPhoneReject = parseCustomLocationsInput('0912345678', []);
+if (!customPhoneReject.error) throw new Error('Expected phone number rejection in custom location parser!');
+
+const customUrlReject = parseCustomLocationsInput('https://t.me/spam', []);
+if (!customUrlReject.error) throw new Error('Expected URL rejection in custom location parser!');
+
+if (!locationsOverlap(['22'], ['22 (Hayahulet)'])) throw new Error('Expected 22 <-> 22 (Hayahulet) overlap!');
+if (!locationsOverlap(['አያት'], ['Lemi Kura'])) throw new Error('Expected Amharic Ayat <-> Lemi Kura overlap!');
+if (!locationsOverlap(['Gerji'], ['Bole'])) throw new Error('Expected Gerji <-> Bole overlap!');
+if (locationsOverlap(['Bethel'], ['Bole'])) throw new Error('Expected Bethel != Bole!');
+if (normalizeLocationForHashtag('22 (Hayahulet)') !== 'Hayahulet') throw new Error('Expected hashtag Hayahulet!');
+if (normalizeLocationForHashtag('አያት') !== 'Ayat') throw new Error('Expected hashtag Ayat!');
+console.log('Custom location & alias checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

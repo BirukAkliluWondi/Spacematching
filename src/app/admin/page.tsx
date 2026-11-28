@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { ALL_ADDIS_LOCATIONS, parseCustomLocationsInput } from '@/lib/locations';
 
 interface Space {
  id: string;
@@ -88,6 +89,7 @@ export default function AdminPage() {
   const [rmGender, setRmGender] = useState<'Male' | 'Female'>('Female');
   const [rmPreferredGender, setRmPreferredGender] = useState<'Any' | 'Female' | 'Male'>('Any');
   const [rmLocations, setRmLocations] = useState<string[]>([]);
+  const [rmCustomLocation, setRmCustomLocation] = useState('');
   const [rmBudgetMin, setRmBudgetMin] = useState('');
   const [rmBudgetMax, setRmBudgetMax] = useState('');
   const [rmBio, setRmBio] = useState('');
@@ -143,11 +145,15 @@ export default function AdminPage() {
     }
   };
 
-  const ADDIS_SUBCITIES = [
-    'Bole', 'Mexico', 'Kazanchis', 'CMC', 'Sarbet', 'Piassa',
-    '4 Kilo', 'Megenagna', 'Ayat', 'Summit', 'Lebu', 'Gerji',
-    'Gotera', 'Tor Hailoch', 'Gurd Shola', 'Hayahulet', 'Jemo'
-  ];
+  const ADDIS_SUBCITIES = [...ALL_ADDIS_LOCATIONS];
+
+  const addAdminCustomLocations = () => {
+    const parsed = parseCustomLocationsInput(rmCustomLocation, rmLocations, { maxPerInput: 3, maxTotal: 15 });
+    if (!parsed.error && parsed.merged.length > rmLocations.length) {
+      setRmLocations(parsed.merged);
+      setRmCustomLocation('');
+    }
+  };
 
   const fetchRoommates = async (q = '') => {
     setLoadingRoommates(true);
@@ -1160,6 +1166,7 @@ export default function AdminPage() {
  <input value={rmTelegram} onChange={(e) => setRmTelegram(e.target.value)} placeholder="Telegram @handle" className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
  <input value={rmDisplayCode} onChange={(e) => setRmDisplayCode(e.target.value)} placeholder="Display Code (auto if blank)" className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
  </div>
+ <div className="space-y-2">
  <div className="flex flex-wrap gap-1.5">
  {ADDIS_SUBCITIES.map((sub) => {
  const active = rmLocations.includes(sub);
@@ -1174,6 +1181,39 @@ export default function AdminPage() {
  </button>
  );
  })}
+ {rmLocations.filter((loc) => !ADDIS_SUBCITIES.includes(loc)).map((customLoc) => (
+ <button
+ type="button"
+ key={customLoc}
+ onClick={() => setRmLocations((prev) => prev.filter((x) => x !== customLoc))}
+ className="px-2.5 py-1 rounded-lg text-[11px] font-medium border bg-amber-500/20 border-amber-500 text-amber-300"
+ title="Click to remove custom area"
+ >
+ {customLoc} ×
+ </button>
+ ))}
+ </div>
+ <div className="flex gap-2">
+ <input
+ value={rmCustomLocation}
+ onChange={(e) => setRmCustomLocation(e.target.value)}
+ onKeyDown={(e) => {
+ if (e.key === 'Enter') {
+ e.preventDefault();
+ addAdminCustomLocations();
+ }
+ }}
+ placeholder="Other area (e.g. Figa, Old Airport, Signal)"
+ className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white"
+ />
+ <button
+ type="button"
+ onClick={addAdminCustomLocations}
+ className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
+ >
+ + Add Area
+ </button>
+ </div>
  </div>
  <textarea value={rmBio} onChange={(e) => setRmBio(e.target.value)} rows={3} placeholder="Lifestyle Bio & Preferences *" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
  <button type="submit" disabled={submittingRm} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50">

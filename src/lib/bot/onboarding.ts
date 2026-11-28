@@ -15,6 +15,7 @@
 
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { BoundedLRUCache, getSession, saveSession, getUserMembershipStatus, getManagedChannels } from '@/lib/bot-session-store';
+import { ALL_ADDIS_LOCATIONS } from '@/lib/locations';
 import {
   verifyFaydaPhotoUpload,
   extractMediaFileFromMessage,
@@ -39,21 +40,7 @@ import {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const LOCATIONS = [
-  'Bole',
-  'Kazanchis',
-  'CMC',
-  'Sarbet',
-  'Megenagna',
-  'Piassa',
-  'Bisrate Gabriel',
-  '4 Kilo',
-  'Lideta',
-  'Kirkos',
-  'Arada',
-  'Nifas Silk',
-  'Akaki Kality',
-];
+const LOCATIONS = [...ALL_ADDIS_LOCATIONS];
 
 const LOCATION_AMHARIC: Record<string, string> = {
   Bole: 'ቦሌ',
@@ -61,14 +48,29 @@ const LOCATION_AMHARIC: Record<string, string> = {
   CMC: 'ሲኤምሲ',
   Sarbet: 'ሳርቤት',
   Megenagna: 'መገናኛ',
+  Mexico: 'ሜክሲኮ',
+  Ayat: 'አያት',
+  Summit: 'ሰሚት',
+  Gerji: 'ገርጂ',
+  Lebu: 'ለቡ',
+  Jemo: 'ጀሞ',
+  '22 (Hayahulet)': 'ሀያ ሁለት',
   Piassa: 'ፒያሳ',
-  'Bisrate Gabriel': 'ብስራተ ገብርኤል',
   '4 Kilo': '4 ኪሎ',
-  Lideta: 'ልደታ',
-  Kirkos: 'ቂርቆስ',
+  'Lemi Kura': 'ለሚ ኩራ',
+  Yeka: 'የካ',
   Arada: 'አራዳ',
-  'Nifas Silk': 'ንፋስ ስልክ',
+  Kirkos: 'ቂርቆስ',
   'Akaki Kality': 'አቃቂ ቃሊቲ',
+  'Nifas Silk': 'ንፋስ ስልክ',
+  'Kolfe Keraniyo': 'ኮልፌ ቀራኒዮ',
+  Gullele: 'ጉለሌ',
+  Lideta: 'ልደታ',
+  'Bisrate Gabriel': 'ብስራተ ገብርኤል',
+  Bethel: 'ቤተል',
+  Kera: 'ቄራ',
+  '6 Kilo': '6 ኪሎ',
+  Kotebe: 'ኮተቤ',
 };
 
 const ONBOARDING_STEPS = [

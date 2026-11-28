@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { MINI_APP_QUICK_LOCATIONS, locationsOverlap } from '@/lib/locations';
 import {
   Search,
   Heart,
@@ -137,14 +138,13 @@ export function FeedView({
         (s) =>
           s.first_name.toLowerCase().includes(q) ||
           s.lifestyle_bio.toLowerCase().includes(q) ||
-          s.preferred_subcity.some((sub) => sub.toLowerCase().includes(q))
+          locationsOverlap([q], s.preferred_subcity)
       );
     }
 
     if (selectedSubcityFilter !== 'All') {
-      const subLower = selectedSubcityFilter.toLowerCase();
       list = list.filter((s) =>
-        s.preferred_subcity.some((sub) => String(sub).toLowerCase().includes(subLower))
+        locationsOverlap([selectedSubcityFilter], s.preferred_subcity)
       );
     }
 
@@ -167,8 +167,7 @@ export function FeedView({
     }
 
     if (selectedSubcityFilter !== 'All') {
-      const subLower = selectedSubcityFilter.toLowerCase();
-      list = list.filter((item) => (item.neighborhood || '').toLowerCase().includes(subLower));
+      list = list.filter((item) => locationsOverlap([selectedSubcityFilter], [item.neighborhood || '']));
     }
 
     if (searchQuery.trim()) {
@@ -176,7 +175,7 @@ export function FeedView({
       list = list.filter(
         (item) =>
           item.title.toLowerCase().includes(q) ||
-          item.neighborhood.toLowerCase().includes(q) ||
+          locationsOverlap([q], [item.neighborhood || '']) ||
           item.description.toLowerCase().includes(q)
       );
     }
@@ -280,7 +279,7 @@ export function FeedView({
         {/* Sub-city Quick Filter Chips & Sort Control */}
         <div className="flex items-center gap-2 pt-1 pb-1">
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar flex-1">
-            {['All', 'Bole', 'Kazanchis', 'CMC', 'Sarbet', 'Piassa', '4 Kilo'].map((sub) => {
+            {MINI_APP_QUICK_LOCATIONS.map((sub) => {
               const isActive = selectedSubcityFilter === sub;
               return (
                 <button
