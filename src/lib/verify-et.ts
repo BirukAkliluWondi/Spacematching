@@ -1,3 +1,5 @@
+import { extractReceiptViaGroqVision } from '@/lib/receipt-vision';
+
 export interface VerifyEtResult {
   success: boolean;
   message: string;
@@ -1524,6 +1526,7 @@ export async function verifyPaymentSubmission(params: {
   screenshotBuffer?: Buffer;
   expectedFee?: number;
   preferredBank?: string;
+  extractionSource?: 'qr' | 'ocr' | 'vision_ai';
 }): Promise<VerifyEtResult> {
   const expectedFee = params.expectedFee ?? Number(process.env.NEXT_PUBLIC_UNLOCK_FEE || '100');
   const rawRef = (params.referenceOrUrl || '').trim();
@@ -1531,9 +1534,10 @@ export async function verifyPaymentSubmission(params: {
   const isUrl = /^https?:\/\//i.test(rawRef);
 
   let triedImage = false;
+  let triedVisionAi = params.extractionSource === 'vision_ai';
   let lastResult: VerifyEtResult | null = null;
 
-  // Prefer image verification upfront when no reference was decoded OR bare non-Telebirr code lacks a full receipt URL
+  // Prefer Links.et image verification upfront only when no reference was decoded OR bare non-Telebirr code lacks a full receipt URL
   if (
     params.screenshotBuffer &&
     (!rawRef || (!isUrl && normBank && normBank !== 'telebirr'))
@@ -1564,12 +1568,40 @@ export async function verifyPaymentSubmission(params: {
     }
     lastResult = refResult;
 
+    // Rescue misread OCR characters (e.g. O/0 or I/1) via Vision AI before hitting Links.et image quota
+    if (
+      params.screenshotBuffer &&
+      !triedVisionAi &&
+      params.extractionSource !== 'qr' &&
+      ['NOT_FOUND', 'INVALID_FORMAT', 'NEEDS_FULL_URL_OR_SCREENSHOT', 'VERIFICATION_FAILED'].includes(
+        refResult.errorCode || ''
+      )
+    ) {
+      triedVisionAi = true;
+      const vision = await extractReceiptViaGroqVision(params.screenshotBuffer);
+      const visionRef = vision.isReceipt && vision.rawReference ? extractTransactionReference(vision.rawReference) : '';
+      if (visionRef && visionRef.toUpperCase() !== rawRef.toUpperCase()) {
+        const visionBank = vision.bankHint ? normalizeProviderBank(vision.bankHint) : normBank;
+        const visionCheck = await verifyTelebirrPayment(visionRef, expectedFee, visionBank);
+        if (
+          visionCheck.success ||
+          visionCheck.errorCode === 'INSUFFICIENT_AMOUNT' ||
+          visionCheck.errorCode === 'ACCOUNT_MISMATCH' ||
+          visionCheck.errorCode === 'PAYMENT_PENDING' ||
+          visionCheck.errorCode === 'TRANSACTION_FAILED'
+        ) {
+          return visionCheck;
+        }
+        lastResult = visionCheck;
+      }
+    }
+
     // Rescue blurred/misread Telebirr or bank screenshots via image AI check
     if (
       params.screenshotBuffer &&
       !triedImage &&
       ['NOT_FOUND', 'INVALID_FORMAT', 'NEEDS_FULL_URL_OR_SCREENSHOT', 'VERIFICATION_FAILED', 'SERVICE_UNAVAILABLE', 'NETWORK_ERROR'].includes(
-        refResult.errorCode || ''
+        lastResult?.errorCode || ''
       )
     ) {
       const rescueResult = await verifyReceiptImageWithLinksEt(params.screenshotBuffer, expectedFee, normBank);

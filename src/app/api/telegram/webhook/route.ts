@@ -11852,6 +11852,7 @@ All administrators of this channel can now use bot admin features, and approved 
  let uploadedReceiptSha256: string | undefined;
  let uploadedReceiptBuffer: Buffer | undefined;
  let currentPhotoBankHint: 'cbe' | 'boa' | 'dashen' | 'telebirr' | undefined;
+ let currentPhotoExtractionSource: 'qr' | 'ocr' | 'vision_ai' | undefined;
  const uploadedMedia = extractMediaFileFromMessage(message);
  if (
  uploadedMedia &&
@@ -11909,7 +11910,7 @@ All administrators of this channel can now use bot admin features, and approved 
  }
  uploadedReceiptSha256 = sha256Hex;
  uploadedReceiptBuffer = buffer;
- const extraction = await extractTransactionReferenceFromImage(buffer);
+ const extraction = await extractTransactionReferenceFromImage(buffer, { allowVisionAi: true });
 
  if (scanNoticeId) {
  sendTelegram('deleteMessage', { chat_id: chatId, message_id: scanNoticeId }).catch(() => {});
@@ -11917,6 +11918,7 @@ All administrators of this channel can now use bot admin features, and approved 
 
  if (extraction.success && extraction.reference) {
  text = extraction.reference;
+ currentPhotoExtractionSource = extraction.source;
  if (extraction.bankHint) {
  currentPhotoBankHint = extraction.bankHint;
  }
@@ -13581,6 +13583,7 @@ All administrators of this channel can now use bot admin features, and approved 
  screenshotBuffer: uploadedReceiptBuffer,
  expectedFee: 100,
  preferredBank: inferredBankHint,
+ extractionSource: currentPhotoExtractionSource,
  });
 
  if (!verifyRes.success || (verifyRes.paidAmount ?? 0) < 100) {
@@ -13837,6 +13840,7 @@ All administrators of this channel can now use bot admin features, and approved 
  screenshotBuffer: uploadedReceiptBuffer,
  expectedFee: 100,
  preferredBank: bankHint,
+ extractionSource: currentPhotoExtractionSource,
  });
 
  if (!verifyRes.success || (verifyRes.paidAmount ?? 0) < 100) {

@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabase-server';
 import {
   verifyTelebirrPayment,
   verifyReceiptImageWithLinksEt,
+  verifyPaymentSubmission,
   extractTransactionReference,
   normalizeCanonicalTransactionRef,
 } from '@/lib/verify-et';
@@ -80,6 +81,7 @@ export async function POST(request: Request) {
     let rawTxRef = transaction_reference ? extractTransactionReference(transaction_reference) : '';
     let cleanTxRef = rawTxRef ? normalizeCanonicalTransactionRef(rawTxRef) : '';
     let ocrBankHint: string | undefined;
+    let ocrSource: 'qr' | 'ocr' | 'vision_ai' | undefined;
     let receiptSha256: string | undefined;
     let imgBuf: Buffer | undefined;
     let directImageVerified: Awaited<ReturnType<typeof verifyTelebirrPayment>> | null = null;
@@ -106,13 +108,14 @@ export async function POST(request: Request) {
           { status: hashCheck.dbError ? 500 : 409 }
         );
       }
-      // If transaction reference missing, attempt fast local QR/OCR extraction first
+      // If transaction reference missing, attempt fast local QR/OCR extraction first (with Vision AI fallback)
       if (!rawTxRef) {
-        const ocr = await extractTransactionReferenceFromImage(imgBuf);
+        const ocr = await extractTransactionReferenceFromImage(imgBuf, { allowVisionAi: true });
         if (ocr?.reference) {
           rawTxRef = ocr.reference;
           cleanTxRef = normalizeCanonicalTransactionRef(ocr.reference) || ocr.reference.toUpperCase();
           ocrBankHint = ocr.bankHint;
+          ocrSource = ocr.source;
         }
       }
     }
@@ -228,24 +231,16 @@ export async function POST(request: Request) {
         ? 'telebirr'
         : undefined);
 
-    let verification =
+    const verification =
       directImageVerified && (directImageVerified.paidAmount ?? 0) >= requiredFee
         ? directImageVerified
-        : await verifyTelebirrPayment(rawTxRef || cleanTxRef, requiredFee, bankHint);
-
-    if (
-      !verification.success &&
-      imgBuf &&
-      !directImageVerified &&
-      ['NOT_FOUND', 'INVALID_FORMAT', 'NEEDS_FULL_URL_OR_SCREENSHOT', 'VERIFICATION_FAILED'].includes(
-        verification.errorCode || ''
-      )
-    ) {
-      const imgFallback = await verifyReceiptImageWithLinksEt(imgBuf, requiredFee, bankHint);
-      if (imgFallback.success || imgFallback.errorCode === 'INSUFFICIENT_AMOUNT' || imgFallback.errorCode === 'ACCOUNT_MISMATCH') {
-        verification = imgFallback;
-      }
-    }
+        : await verifyPaymentSubmission({
+            referenceOrUrl: rawTxRef || cleanTxRef,
+            screenshotBuffer: imgBuf,
+            expectedFee: requiredFee,
+            preferredBank: bankHint,
+            extractionSource: ocrSource,
+          });
 
     if (!verification.success) {
       const failRes = await recordPaymentVerifyFailure(telegram_id, verification.message);

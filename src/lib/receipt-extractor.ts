@@ -15,6 +15,7 @@ import sharp from 'sharp';
 import { prepareZXingModule, readBarcodesFromImageData } from 'zxing-wasm/reader';
 import { createWorker } from 'tesseract.js';
 import { extractTransactionReference } from '@/lib/verify-et';
+import { extractReceiptViaGroqVision } from '@/lib/receipt-vision';
 
 export interface ReceiptExtractionResult {
   success: boolean;
@@ -22,7 +23,7 @@ export interface ReceiptExtractionResult {
   bankHint?: 'telebirr' | 'cbe' | 'boa' | 'dashen';
   amountDetected?: number;
   rawText?: string;
-  source?: 'qr' | 'ocr';
+  source?: 'qr' | 'ocr' | 'vision_ai';
   latencyMs?: number;
 }
 
@@ -185,7 +186,8 @@ function detectAmount(text: string): number | undefined {
  * Zero files are written to disk.
  */
 export async function extractTransactionReferenceFromImage(
-  imageBuffer: Buffer
+  imageBuffer: Buffer,
+  options?: { allowVisionAi?: boolean }
 ): Promise<ReceiptExtractionResult> {
   const startTime = Date.now();
 
@@ -350,6 +352,27 @@ export async function extractTransactionReferenceFromImage(
   } catch (err) {
     console.error('[receipt-extractor] OCR execution error:', err);
     _ocrWorkerPromise = null;
+  }
+
+  // ── Step 3: Groq Vision AI Fallback (only when QR + Tesseract OCR fail) ─
+  if (options?.allowVisionAi) {
+    try {
+      const vision = await extractReceiptViaGroqVision(imageBuffer);
+      if (vision.isReceipt && vision.rawReference) {
+        const cleanRef = extractTransactionReference(vision.rawReference);
+        if (cleanRef && cleanRef.length >= 6) {
+          return {
+            success: true,
+            reference: cleanRef,
+            bankHint: vision.bankHint || detectBankHint('', cleanRef),
+            source: 'vision_ai',
+            latencyMs: Date.now() - startTime,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[receipt-extractor] Vision AI fallback warning:', err);
+    }
   }
 
   return {
