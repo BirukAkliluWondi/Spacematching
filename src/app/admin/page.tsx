@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ALL_ADDIS_LOCATIONS, parseCustomLocationsInput } from '@/lib/locations';
+import {
+  ALL_ADDIS_NEIGHBORHOODS,
+  TOP_10_ADDIS_PRESETS,
+  resolveTypedLocationInput,
+} from '@/lib/locations';
 
 interface Space {
  id: string;
@@ -145,14 +149,32 @@ export default function AdminPage() {
     }
   };
 
-  const ADDIS_SUBCITIES = [...ALL_ADDIS_LOCATIONS];
+  const ADDIS_SUBCITIES: string[] = [...TOP_10_ADDIS_PRESETS];
+  const [rmCustomHint, setRmCustomHint] = useState<string>('');
+  const [rmCustomMatches, setRmCustomMatches] = useState<string[]>([]);
 
-  const addAdminCustomLocations = () => {
-    const parsed = parseCustomLocationsInput(rmCustomLocation, rmLocations, { maxPerInput: 3, maxTotal: 15 });
-    if (!parsed.error && parsed.merged.length > rmLocations.length) {
-      setRmLocations(parsed.merged);
+  const addAdminCustomLocations = (forceCustom = false) => {
+    const res = resolveTypedLocationInput(rmCustomLocation, rmLocations, {
+      maxPerInput: 3,
+      maxTotal: 15,
+      forceCustom,
+    });
+    if (res.status === 'added') {
+      if (res.merged.length > rmLocations.length) {
+        setRmLocations(res.merged);
+      }
       setRmCustomLocation('');
+      setRmCustomHint('');
+      setRmCustomMatches([]);
+      return;
     }
+    if (res.status === 'disambiguate') {
+      setRmCustomMatches(res.matches || []);
+      setRmCustomHint(`Select one of the matching Addis neighborhoods or add "${res.query || rmCustomLocation}" as custom:`);
+      return;
+    }
+    setRmCustomMatches([]);
+    setRmCustomHint(res.error || 'Could not add area.');
   };
 
   const fetchRoommates = async (q = '') => {
@@ -1195,25 +1217,66 @@ export default function AdminPage() {
  </div>
  <div className="flex gap-2">
  <input
+ list="admin-addis-neighborhoods"
  value={rmCustomLocation}
- onChange={(e) => setRmCustomLocation(e.target.value)}
+ onChange={(e) => {
+ setRmCustomLocation(e.target.value);
+ if (rmCustomHint) setRmCustomHint('');
+ if (rmCustomMatches.length > 0) setRmCustomMatches([]);
+ }}
  onKeyDown={(e) => {
  if (e.key === 'Enter') {
  e.preventDefault();
- addAdminCustomLocations();
+ addAdminCustomLocations(false);
  }
  }}
- placeholder="Other area (e.g. Figa, Old Airport, Signal)"
+ placeholder="Search all 79+ Addis areas (e.g. Koye Feche, Bisrate Gebriel)..."
  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white"
  />
+ <datalist id="admin-addis-neighborhoods">
+ {ALL_ADDIS_NEIGHBORHOODS.map((area) => (
+ <option key={area} value={area} />
+ ))}
+ </datalist>
  <button
  type="button"
- onClick={addAdminCustomLocations}
+ onClick={() => addAdminCustomLocations(false)}
  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium"
  >
  + Add Area
  </button>
  </div>
+ {rmCustomHint && (
+ <p className="text-[11px] text-amber-300/90">{rmCustomHint}</p>
+ )}
+ {rmCustomMatches.length > 0 && (
+ <div className="flex flex-wrap gap-1.5">
+ {rmCustomMatches.map((matchArea) => (
+ <button
+ type="button"
+ key={matchArea}
+ onClick={() => {
+ setRmLocations((prev) => (prev.includes(matchArea) ? prev : [...prev, matchArea].slice(0, 15)));
+ setRmCustomLocation('');
+ setRmCustomHint('');
+ setRmCustomMatches([]);
+ }}
+ className="px-2.5 py-1 rounded-lg text-[11px] font-medium border bg-sky-500/15 border-sky-500/50 text-sky-200 hover:bg-sky-500/25"
+ >
+ + {matchArea}
+ </button>
+ ))}
+ {rmCustomLocation.trim() && (
+ <button
+ type="button"
+ onClick={() => addAdminCustomLocations(true)}
+ className="px-2.5 py-1 rounded-lg text-[11px] font-medium border bg-amber-500/15 border-amber-500/50 text-amber-200 hover:bg-amber-500/25"
+ >
+ + Add &ldquo;{rmCustomLocation.trim()}&rdquo; as custom
+ </button>
+ )}
+ </div>
+ )}
  </div>
  <textarea value={rmBio} onChange={(e) => setRmBio(e.target.value)} rows={3} placeholder="Lifestyle Bio & Preferences *" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
  <button type="submit" disabled={submittingRm} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50">

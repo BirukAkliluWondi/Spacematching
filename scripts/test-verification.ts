@@ -1,6 +1,14 @@
 import { validateVerhoeffChecksum, validateLuhnChecksum, validateFaydaStructure, generateVerhoeffCheckDigit } from '../src/lib/fayda-verification';
 import { parseBudgetRangeInput } from '../src/lib/telegram';
-import { parseCustomLocationsInput, locationsOverlap, normalizeLocationForHashtag } from '../src/lib/locations';
+import {
+  ALL_ADDIS_NEIGHBORHOODS,
+  TOP_10_ADDIS_PRESETS,
+  parseCustomLocationsInput,
+  resolveTypedLocationInput,
+  resolveNeighborhoodSearch,
+  locationsOverlap,
+  normalizeLocationForHashtag,
+} from '../src/lib/locations';
 
 console.log('--- Testing Verhoeff Checksum & Generation ---');
 // Generate a valid Verhoeff 16-digit number
@@ -66,24 +74,83 @@ for (const tc of testCases) {
   }
 }
 
-console.log('\n--- Testing Custom Location Input & Alias Matching ---');
+console.log('\n--- Testing 79 Addis Neighborhoods Catalog, Search & Alias Matching ---');
+if (ALL_ADDIS_NEIGHBORHOODS.length !== 79) {
+  throw new Error(`Expected 79 neighborhoods, got ${ALL_ADDIS_NEIGHBORHOODS.length}`);
+}
+const uniqueNeighborhoods = new Set(ALL_ADDIS_NEIGHBORHOODS.map((n) => n.toLowerCase()));
+if (uniqueNeighborhoods.size !== 79) {
+  throw new Error(`Expected 79 unique neighborhoods, got ${uniqueNeighborhoods.size}`);
+}
+if (TOP_10_ADDIS_PRESETS.length !== 10) {
+  throw new Error(`Expected 10 Top presets, got ${TOP_10_ADDIS_PRESETS.length}`);
+}
+for (const area of ALL_ADDIS_NEIGHBORHOODS) {
+  const cbBytes = Buffer.byteLength(`admin_post_sub_toggle:${area}`, 'utf8');
+  if (cbBytes > 64) {
+    throw new Error(`Callback payload exceeds 64 bytes for "${area}": ${cbBytes}`);
+  }
+}
+
 const customOk = parseCustomLocationsInput('figa, old airport, አያት', ['Bole']);
 if (customOk.error || customOk.added.length !== 3 || customOk.merged[1] !== 'Figa' || customOk.merged[3] !== 'Ayat') {
   throw new Error(`Custom location parse failed: ${JSON.stringify(customOk)}`);
 }
 
-const customPhoneReject = parseCustomLocationsInput('0912345678', []);
-if (!customPhoneReject.error) throw new Error('Expected phone number rejection in custom location parser!');
+const koyeRes = resolveTypedLocationInput('koye', []);
+if (koyeRes.status !== 'added' || koyeRes.added[0] !== 'Koye Feche') {
+  throw new Error(`Expected "koye" to resolve cleanly to Koye Feche, got: ${JSON.stringify(koyeRes)}`);
+}
 
-const customUrlReject = parseCustomLocationsInput('https://t.me/spam', []);
-if (!customUrlReject.error) throw new Error('Expected URL rejection in custom location parser!');
+const boleRes = resolveTypedLocationInput('bole', []);
+if (
+  boleRes.status !== 'disambiguate' ||
+  !boleRes.matches?.includes('Bole Medhanialem') ||
+  !boleRes.matches?.includes('Bole Bulbula')
+) {
+  throw new Error(`Expected "bole" to disambiguate Bole hubs, got: ${JSON.stringify(boleRes)}`);
+}
 
-if (!locationsOverlap(['22'], ['22 (Hayahulet)'])) throw new Error('Expected 22 <-> 22 (Hayahulet) overlap!');
+const legacyPiassa = resolveTypedLocationInput('Piassa', []);
+if (legacyPiassa.status !== 'added' || legacyPiassa.added[0] !== 'Piazza') {
+  throw new Error(`Expected legacy "Piassa" -> "Piazza", got: ${JSON.stringify(legacyPiassa)}`);
+}
+
+const legacy4Kilo = resolveTypedLocationInput('4 Kilo', []);
+if (legacy4Kilo.status !== 'added' || legacy4Kilo.added[0] !== 'Arat Kilo') {
+  throw new Error(`Expected legacy "4 Kilo" -> "Arat Kilo", got: ${JSON.stringify(legacy4Kilo)}`);
+}
+
+const legacy6Kilo = resolveTypedLocationInput('6 Kilo', []);
+if (legacy6Kilo.status !== 'added' || legacy6Kilo.added[0] !== 'Sidist Kilo') {
+  throw new Error(`Expected legacy "6 Kilo" -> "Sidist Kilo", got: ${JSON.stringify(legacy6Kilo)}`);
+}
+
+const customFallback = resolveTypedLocationInput('Wosen', []);
+if (customFallback.status !== 'added' || customFallback.added[0] !== 'Wosen') {
+  throw new Error(`Expected unknown neighborhood "Wosen" custom fallback, got: ${JSON.stringify(customFallback)}`);
+}
+
+const kiloSearch = resolveNeighborhoodSearch('Kilo');
+if (kiloSearch.kind !== 'ambiguous' || kiloSearch.matches.length !== 3) {
+  throw new Error(`Expected "Kilo" search to match 3 kilo hubs, got: ${JSON.stringify(kiloSearch)}`);
+}
+
+const phoneReject = resolveTypedLocationInput('0912345678', []);
+if (phoneReject.status !== 'error') throw new Error('Expected phone number rejection in resolveTypedLocationInput!');
+
+const urlReject = resolveTypedLocationInput('https://t.me/spam', []);
+if (urlReject.status !== 'error') throw new Error('Expected URL rejection in resolveTypedLocationInput!');
+
+if (!locationsOverlap(['22'], ['22 (Haya Hulet)'])) throw new Error('Expected 22 <-> 22 (Haya Hulet) overlap!');
 if (!locationsOverlap(['አያት'], ['Lemi Kura'])) throw new Error('Expected Amharic Ayat <-> Lemi Kura overlap!');
-if (!locationsOverlap(['Gerji'], ['Bole'])) throw new Error('Expected Gerji <-> Bole overlap!');
+if (!locationsOverlap(['Gerji'], ['Jackros'])) throw new Error('Expected Gerji <-> Jackros overlap!');
+if (!locationsOverlap(['Bole'], ['Bole Bulbula'])) throw new Error('Expected broad Bole <-> Bole Bulbula overlap!');
+if (locationsOverlap(['Bole Bulbula'], ['Bole Medhanialem'])) throw new Error('Expected Bole Bulbula != Bole Medhanialem!');
 if (locationsOverlap(['Bethel'], ['Bole'])) throw new Error('Expected Bethel != Bole!');
-if (normalizeLocationForHashtag('22 (Hayahulet)') !== 'Hayahulet') throw new Error('Expected hashtag Hayahulet!');
+if (normalizeLocationForHashtag('22 (Haya Hulet)') !== 'HayaHulet') throw new Error('Expected hashtag HayaHulet!');
+if (normalizeLocationForHashtag('Bole Medhanialem') !== 'BoleMedhanialem') throw new Error('Expected hashtag BoleMedhanialem!');
 if (normalizeLocationForHashtag('አያት') !== 'Ayat') throw new Error('Expected hashtag Ayat!');
-console.log('Custom location & alias checks passed! ✅');
+console.log('79-neighborhood catalog, smart search & alias checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

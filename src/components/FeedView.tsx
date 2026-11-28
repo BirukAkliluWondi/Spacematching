@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { MINI_APP_QUICK_LOCATIONS, locationsOverlap } from '@/lib/locations';
+import { ALL_ADDIS_NEIGHBORHOODS, MINI_APP_QUICK_LOCATIONS, locationsOverlap } from '@/lib/locations';
 import {
   Search,
   Heart,
@@ -297,6 +297,19 @@ export function FeedView({
               );
             })}
           </div>
+          <select
+            aria-label="All Addis neighborhoods"
+            value={ALL_ADDIS_NEIGHBORHOODS.includes(selectedSubcityFilter as typeof ALL_ADDIS_NEIGHBORHOODS[number]) ? selectedSubcityFilter : 'All'}
+            onChange={(e) => setSelectedSubcityFilter(e.target.value)}
+            className="shrink-0 max-w-[140px] bg-white/[0.06] border border-white/15 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0088CC]/60"
+          >
+            <option value="All" className="bg-[#0D1424] text-white">All 79 Areas</option>
+            {ALL_ADDIS_NEIGHBORHOODS.map((area) => (
+              <option key={area} value={area} className="bg-[#0D1424] text-white">
+                {area}
+              </option>
+            ))}
+          </select>
           <select
             aria-label="Sort listings"
             value={sortOrder}

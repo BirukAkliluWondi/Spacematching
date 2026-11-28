@@ -15,7 +15,7 @@
 
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { BoundedLRUCache, getSession, saveSession, getUserMembershipStatus, getManagedChannels } from '@/lib/bot-session-store';
-import { ALL_ADDIS_LOCATIONS } from '@/lib/locations';
+import { TOP_10_ADDIS_PRESETS } from '@/lib/locations';
 import {
   verifyFaydaPhotoUpload,
   extractMediaFileFromMessage,
@@ -40,7 +40,7 @@ import {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const LOCATIONS = [...ALL_ADDIS_LOCATIONS];
+const LOCATIONS = [...TOP_10_ADDIS_PRESETS];
 
 const LOCATION_AMHARIC: Record<string, string> = {
   Bole: 'ቦሌ',
@@ -50,12 +50,14 @@ const LOCATION_AMHARIC: Record<string, string> = {
   Megenagna: 'መገናኛ',
   Mexico: 'ሜክሲኮ',
   Ayat: 'አያት',
-  Summit: 'ሰሚት',
   Gerji: 'ገርጂ',
-  Lebu: 'ለቡ',
-  Jemo: 'ጀሞ',
+  '22 (Haya Hulet)': 'ሀያ ሁለት',
+  Piazza: 'ፒያሳ',
   '22 (Hayahulet)': 'ሀያ ሁለት',
   Piassa: 'ፒያሳ',
+  Summit: 'ሰሚት',
+  Lebu: 'ለቡ',
+  Jemo: 'ጀሞ',
   '4 Kilo': '4 ኪሎ',
   'Lemi Kura': 'ለሚ ኩራ',
   Yeka: 'የካ',
