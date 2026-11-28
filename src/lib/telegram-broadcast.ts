@@ -835,19 +835,21 @@ export async function postCustomToChannel(
     return { success: false, message: 'TELEGRAM_BOT_TOKEN is missing.' };
   }
 
-  const orderUrl = listingId
-    ? `https://t.me/${botUsername}?start=order_${listingId}`
-    : `https://t.me/${botUsername}?start=seeker_flow`;
-
-  const footerNote =
-    '\n\n📢 Want to post your profile? Tap "Post My Profile" below! / መረጃዎን ለመለጠፍ ከታች "መረጃዬን ልለጥፍ" የሚለውን ይጫኑ!';
-  const finalText = text.includes('መረጃዬን ልለጥፍ') || text.includes('Post My Profile') ? text : `${text}${footerNote}`;
+  const hasHtmlTags = /<\/?(b|strong|i|em|u|code|pre|blockquote|a)\b/i.test(text);
+  const formattedBody = hasHtmlTags ? text : escapeHtml(text);
 
   const inlineKeyboard = {
     inline_keyboard: [
-      [
-        { text: 'Connect / ከዚህ አጋር ጋር ተገናኝ >', url: orderUrl },
-      ],
+      ...(listingId
+        ? [
+            [
+              {
+                text: 'Connect / ከዚህ አጋር ጋር ተገናኝ >',
+                url: `https://t.me/${botUsername}?start=order_${listingId}`,
+              },
+            ],
+          ]
+        : []),
       [
         { text: 'Search / የቤት አጋር ፈልግልኝ >', url: `https://t.me/${botUsername}?start=search_roommate` },
       ],
@@ -866,7 +868,7 @@ export async function postCustomToChannel(
         body: JSON.stringify({
           chat_id: targetChannel,
           photo: photoUrl.trim(),
-          caption: truncateTelegramHtml(finalText, 1024),
+          caption: truncateTelegramHtml(formattedBody, 1024),
           parse_mode: 'HTML',
           reply_markup: inlineKeyboard,
         }),
@@ -880,7 +882,7 @@ export async function postCustomToChannel(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: targetChannel,
-          text: truncateTelegramHtml(finalText, 4096),
+          text: truncateTelegramHtml(formattedBody, 4096),
           parse_mode: 'HTML',
           reply_markup: inlineKeyboard,
         }),

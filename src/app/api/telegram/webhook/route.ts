@@ -9606,7 +9606,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  [{ text: 'View Administrators', callback_data: 'admin_list_team' }],
  [{ text: 'Connected Channels & Settings ', callback_data: 'admin_list_channels' }],
  [{ text: 'Open Posts & Close / ክፍት ፖስት', callback_data: 'admin_list_active_posts' }],
- [{ text: 'Post Custom Announcement', callback_data: 'admin_custom_prompt' }],
+ [{ text: 'Post a text to the channel', callback_data: 'admin_custom_prompt' }],
  [{ text: 'AI DB Copilot (/ai) >', callback_data: 'admin_ai_prompt' }],
  [{ text: 'Exit Admin Menu', callback_data: 'admin_cancel' }],
  ];
@@ -9653,7 +9653,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  });
  await sendOrEditCard(
  chatId,
- `<b>Post Custom Announcement / ልዩ ማስታወቂያ ለጥፍ</b>\n\n<blockquote>Send the HTML-formatted message text (or a photo with caption) to broadcast to the primary channel.\n\nወደ ዋናው ቻናል የሚለጠፈውን ጽሁፍ (ወይም ፎቶ ከጽሁፍ ጋር) ይላኩ።</blockquote>`,
+ `<b>Post a Text to the Channel / ወደ ቻናል ጽሁፍ ለጥፍ</b>\n\n<blockquote>Please write the text you want to post to the channel (or send a photo with caption). The "Search Roommate" and "Post Profile" buttons will be attached automatically.\n\nወደ ዋናው ቻናል የሚለጠፈውን ጽሁፍ ይጻፉ (ወይም ፎቶ ከጽሁፍ ጋር ይላኩ)። የ "Search Roommate" እና "Post Profile" ቁልፎች በራስ-ሰር ይያያዛሉ።</blockquote>`,
  [[{ text: 'Cancel / ሰርዝ', callback_data: 'admin_menu' }]],
  msgId
  );
@@ -11158,6 +11158,7 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  [{ text: 'Search Post by Code >', callback_data: 'admin_search_code_prompt' }],
  [{ text: `Pending Approvals (${pendingCount})`, callback_data: 'admin_list_pending' }],
  [{ text: 'Post to Channel as Admin >', callback_data: 'admin_post_start' }],
+ [{ text: 'Post a text to the channel', callback_data: 'admin_custom_prompt' }],
  [{ text: 'Connected Channels & Settings', callback_data: 'admin_list_channels' }],
  [{ text: 'Add Admin by Username >', callback_data: 'admin_add_prompt' }],
  [{ text: 'View Administrators', callback_data: 'admin_list_team' }],
