@@ -5516,15 +5516,9 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
   ) => {
     const lang = getLanguage(currentDraft, chatId);
     const header = errorMessage ? `<b>${errorMessage}</b>\n\n` : '';
-    const text = `${header}<b>About Me &amp; Lifestyle / ስለ እኔ እና አኗኗር</b>\n\n<blockquote>Briefly describe yourself and your daily lifestyle (e.g. clean, quiet, non-smoker) or tap a quick option below:\nስለ እርስዎ እና ስለ አኗኗርዎ በአጭሩ ይጻፉ ወይም ከታች ይምረጡ:</blockquote>`;
+    const text = `${header}<b>About Me &amp; Lifestyle / ስለ እኔ እና አኗኗር</b>\n\n<blockquote>Please describe yourself and your daily lifestyle in your own words (e.g. clean, quiet, non-smoker, work schedule):\nስለ እርስዎ እና ስለ አኗኗርዎ በራስዎ ቃላት በአጭሩ ይጻፉ (ምሳሌ: ንጹህ፣ ጸጥተኛ፣ ሲጋራ አላጨስም):</blockquote>`;
 
  const keyboard = [
- [
- { text: 'Clean & Quiet / ንጹህና ጸጥተኛ', callback_data: 'match_set_traits:Clean, quiet & non-smoker' },
- ],
- [
- { text: 'Friendly / ተግባቢ እና ጨዋ', callback_data: 'match_set_traits:Friendly, clean & respectful' },
- ],
  [{ text: 'Back to Budget / ወደ በጀት ተመለስ', callback_data: 'match_goto_budget' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
  ];
