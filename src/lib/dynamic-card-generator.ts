@@ -236,15 +236,15 @@ function getCardConfig(type: CardScreenType, params: DynamicCardParams): CardCon
         subheadline: 'የቤት አጋር ወይም የሚከራይ ክፍል ማስታወቂያ ይለጥፉ',
         pillar1: {
           icon: 'connection',
-          title: 'Seeker Roommate',
+          title: 'Roommate Before Room',
           amharic: 'አብረን ቤት እንፈልጋለን',
           desc: 'Find compatible roommates to search for a house together.',
         },
         pillar2: {
           icon: 'home',
-          title: 'Space Host',
+          title: 'Have a Room & Want Roommate',
           amharic: 'የሚከራይ ክፍል አለኝ',
-          desc: 'List an available bedroom or shared flat to find housemates.',
+          desc: 'Already have a room? Connect directly with Admin to post.',
         },
         pillar3: {
           icon: 'shield',

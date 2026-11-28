@@ -43,8 +43,8 @@ export const I18N_BILINGUAL = {
 
   // Post Profile Branch Selection
   postBranchTitle: '<b>Post Profile / መረጃ መለጠፊያ</b>',
-  btnBranchSeeker: 'Look Together / አብረን ቤት እንፈልግ',
-  btnBranchSpace: 'Have a Room / ክፍል አለኝ',
+  btnBranchSeeker: 'Roommate Before Room',
+  btnBranchSpace: 'I have a room, want a roommate',
 
   // Section Badges
   section1Badge: '<b>SECTION 1: PROFILE / ክፍል ፩: መረጃ</b>',

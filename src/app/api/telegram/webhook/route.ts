@@ -2931,21 +2931,21 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
       updated_at: new Date().toISOString(),
     });
 
-    const text = '<b>Post Profile / መረጃ መለጠፊያ</b>\n\n<blockquote>Select your situation / ሁኔታዎን ይምረጡ:\n\n• <b>Look Together / አብረን ቤት እንፈልግ:</b> Complete your profile & find a roommate to search together. / መረጃዎን ሞልተው አብረው ቤት የሚፈልጉትን አጋር ያግኙ።\n• <b>Have a Room / ክፍል አለኝ:</b> For hosts who already have a room ready to share. / ክፍል ያላቸው አጋር ፈላጊዎች።</blockquote>';
+    const text = '<b>Post Profile / መረጃ መለጠፊያ</b>\n\n<blockquote>Select your situation / ሁኔታዎን ይምረጡ:\n\n• <b>Roommate Before Room:</b> Complete your profile &amp; find a roommate to look for a room together. / መረጃዎን ሞልተው አብረው ቤት የሚፈልጉትን አጋር ያግኙ።\n• <b>I have a room, and I want a roommate:</b> For hosts who already have a room ready to share (directed directly to Admin). / ክፍል አለኝ እና አጋር እፈልጋለሁ (በቀጥታ ወደ አድሚን ይመራሉ)።</blockquote>';
 
-    // Strict Grid Symmetry: Hero CTA on Top + 2-Column Action Grid
+    // Strict Grid Symmetry: 1 Button Per Row (Mobile Zero-Clip)
     const inlineKeyboard = [
-      // Option 1: Need roommate and we will look for a room together
+      // Option 1: Roommate Before Room
       [
         {
-          text: 'Look Together / አብረን ቤት እንፈልግ',
+          text: 'Roommate Before Room',
           callback_data: 'post_branch_seeker',
         },
       ],
-      // Option 2: Have a room -> directly handled by Admin (@spacematchaddissupport)
+      // Option 2: I have a room, and I want a roommate -> directly handled by Admin (@spacematchaddissupport)
       [
         {
-          text: 'Have a Room / ክፍል አለኝ',
+          text: 'I have a room, want a roommate',
           callback_data: 'post_branch_space',
         },
       ],

@@ -850,6 +850,7 @@ export function formatRoommatePost(profile: Profile | Record<string, any>): stri
   });
 
   return `
+<b>ROOMMATE BEFORE ROOM</b>
 <b>SpaceMatch Addis / ስፔስማች አዲስ</b> · <b>#${cleanCode}</b>
 <b>LOOKING FOR A ROOM · ${escapeHtml(locationDisplay)}</b>
 Budget: ${escapeHtml(budgetDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
@@ -979,6 +980,7 @@ export function formatSpacePost(space: Record<string, any>): string {
     rules: string = houseRulesDisplay,
     slogan: string = 'SpaceMatch Addis — Find your roommate first, then find your space together! / መጀመሪያ የቤት አጋርዎን ያግኙ፣ በመቀጠል አብራችሁ ቤታችሁን ፈልጉ!'
   ): string => `
+<b>ROOMMATE BEFORE ROOM</b>
 <b>SpaceMatch Addis / ስፔስማች አዲስ</b> · <b>#${cleanCode}</b>
 <b>ROOM AVAILABLE · ${escapeHtml(locationDisplay)}</b>
 Rent: ${escapeHtml(rentDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
