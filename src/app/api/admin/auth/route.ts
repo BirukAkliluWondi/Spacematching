@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import {
   ADMIN_SESSION_COOKIE,
@@ -8,6 +9,66 @@ import {
 } from '@/lib/admin-auth';
 import { validateTelegramInitData } from '@/lib/telegram-auth';
 import { getAdminTelegramIds } from '@/lib/bot-session-store';
+import { supabaseAdmin } from '@/lib/supabase-server';
+
+const PASSCODE_LOCKOUT_SENTINEL_PREFIX = -8100000000;
+const MAX_PASSCODE_FAILURES = 5;
+const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+
+function getPasscodeAttemptKey(request: Request): string {
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  const fwd = request.headers.get('x-forwarded-for')?.split(',').pop()?.trim();
+  const ip = realIp || fwd || 'unknown';
+  const digest = crypto.createHash('sha256').update(ip).digest().readUInt32BE(0);
+  return String(PASSCODE_LOCKOUT_SENTINEL_PREFIX - (digest % 500000000));
+}
+
+async function checkPasscodeLockout(sentinelId: string): Promise<boolean> {
+  try {
+    const { data } = await supabaseAdmin
+      .from('bot_sessions')
+      .select('step, draft_data')
+      .eq('telegram_id', sentinelId)
+      .maybeSingle();
+    if (!data || data.step !== 'admin_passcode_attempts') return false;
+    const count = Number(data.draft_data?.failures || 0);
+    const until = Number(data.draft_data?.locked_until || 0);
+    return count >= MAX_PASSCODE_FAILURES && Date.now() < until;
+  } catch {
+    return false;
+  }
+}
+
+async function recordPasscodeFailure(sentinelId: string): Promise<void> {
+  try {
+    const { data } = await supabaseAdmin
+      .from('bot_sessions')
+      .select('draft_data')
+      .eq('telegram_id', sentinelId)
+      .maybeSingle();
+    const prevUntil = Number(data?.draft_data?.locked_until || 0);
+    const prevCount = Date.now() > prevUntil && prevUntil > 0 ? 0 : Number(data?.draft_data?.failures || 0);
+    const nextCount = prevCount + 1;
+    await supabaseAdmin.from('bot_sessions').upsert(
+      {
+        telegram_id: sentinelId,
+        step: 'admin_passcode_attempts',
+        draft_data: {
+          failures: nextCount,
+          locked_until: nextCount >= MAX_PASSCODE_FAILURES ? Date.now() + LOCKOUT_WINDOW_MS : 0,
+        },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'telegram_id' }
+    );
+  } catch {}
+}
+
+async function clearPasscodeFailures(sentinelId: string): Promise<void> {
+  try {
+    await supabaseAdmin.from('bot_sessions').delete().eq('telegram_id', sentinelId);
+  } catch {}
+}
 
 export async function GET(request: Request) {
   const auth = await verifyAdminRequest(request);
@@ -41,9 +102,19 @@ export async function POST(request: Request) {
         verifiedAdminId = null;
       }
     } else if (typeof passcode === 'string' && passcode.trim()) {
+      const sentinelId = getPasscodeAttemptKey(request);
+      if (await checkPasscodeLockout(sentinelId)) {
+        return NextResponse.json(
+          { success: false, error: 'Too many failed passcode attempts. Please wait 15 minutes or sign in via Telegram.' },
+          { status: 429 }
+        );
+      }
       if (verifyAdminPasscode(passcode)) {
+        await clearPasscodeFailures(sentinelId);
         const adminIds = await getAdminTelegramIds();
         verifiedAdminId = adminIds[0] || 800701176;
+      } else {
+        await recordPasscodeFailure(sentinelId);
       }
     }
 

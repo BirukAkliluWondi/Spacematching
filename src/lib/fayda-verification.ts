@@ -384,8 +384,13 @@ export async function verifyFaydaFan(
     }
   }
 
-  // 5. MOSIP Checksum & Local Cryptographic Verification Engine
-  // Generate deterministic verification token based on the validated FAN using SHA-256 HMAC
+  // 5. MOSIP Checksum Fallback (Disabled by default in production; requires cryptographic QR verification)
+  if (process.env.ALLOW_FAYDA_CHECKSUM_FALLBACK !== 'true') {
+    return {
+      valid: false,
+      error: 'Please scan or upload a photo of your Fayda QR code to verify your National ID.',
+    };
+  }
   const last4 = cleanFan.slice(-4);
   const crypto = await import('crypto');
   const auditSignature = crypto

@@ -191,6 +191,42 @@ export async function toolGetPostByCode(args: { code_or_query: string }) {
   const profileFilters = [`display_code.ilike.%${clean}%`, `roommate_traits.ilike.%${clean}%`];
   if (numericOnly) profileFilters.push(`channel_message_id.eq.${numericOnly}`);
 
+  const querySpacesByCode = async () => {
+    const primary = await supabaseAdmin
+      .from('spaces')
+      .select('id, title, description, neighborhood, price_per_month, unlock_fee, status, channel_message_id, contact_name, contact_phone, created_at')
+      .or(
+        numericOnly
+          ? `channel_message_id.eq.${numericOnly},title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`
+          : `title.ilike.%${clean}%,neighborhood.ilike.%${clean}%,description.ilike.%${clean}%`
+      )
+      .order('created_at', { ascending: false })
+      .limit(10);
+    if (!primary.error) return primary;
+    return await supabaseAdmin
+      .from('spaces')
+      .select('id, title, description, neighborhood, price_per_month, unlock_fee, status, contact_name, contact_phone, created_at')
+      .or(`title.ilike.%${clean}%,neighborhood.ilike.%${clean}%,description.ilike.%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10);
+  };
+
+  const querySpaceDraftsByCode = async () => {
+    const primary = await supabaseAdmin
+      .from('pending_space_drafts')
+      .select('id, homeowner_telegram_id, homeowner_name, homeowner_username, title, neighborhood, price_per_month, status, channel_message_id, created_at')
+      .or(`id.ilike.%${clean}%,title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10);
+    if (!primary.error) return primary;
+    return await supabaseAdmin
+      .from('pending_space_drafts')
+      .select('id, homeowner_telegram_id, homeowner_name, homeowner_username, title, neighborhood, price_per_month, status, created_at')
+      .or(`id.ilike.%${clean}%,title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10);
+  };
+
   const [profRes, draftRes, rmRes, spaceRes, spaceDraftRes] = await Promise.all([
     supabaseAdmin.from('profiles').select('*').or(profileFilters.join(',')).limit(10),
     supabaseAdmin
@@ -209,22 +245,8 @@ export async function toolGetPostByCode(args: { code_or_query: string }) {
       )
       .order('created_at', { ascending: false })
       .limit(10),
-    supabaseAdmin
-      .from('spaces')
-      .select('id, title, description, neighborhood, price_per_month, unlock_fee, status, channel_message_id, contact_name, contact_phone, created_at')
-      .or(
-        numericOnly
-          ? `channel_message_id.eq.${numericOnly},title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`
-          : `title.ilike.%${clean}%,neighborhood.ilike.%${clean}%,description.ilike.%${clean}%`
-      )
-      .order('created_at', { ascending: false })
-      .limit(10),
-    supabaseAdmin
-      .from('pending_space_drafts')
-      .select('id, homeowner_telegram_id, homeowner_name, homeowner_username, title, neighborhood, price_per_month, status, channel_message_id, created_at')
-      .or(`id.ilike.%${clean}%,title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`)
-      .order('created_at', { ascending: false })
-      .limit(10),
+    querySpacesByCode(),
+    querySpaceDraftsByCode(),
   ]);
 
   return {
@@ -258,6 +280,11 @@ export async function toolListRecentPosts(args: {
     .select('id, title, neighborhood, price_per_month, status, channel_message_id, contact_name, created_at')
     .order('created_at', { ascending: false })
     .limit(limit);
+  let spaceFallbackQ = supabaseAdmin
+    .from('spaces')
+    .select('id, title, neighborhood, price_per_month, status, contact_name, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit);
 
   if (args.telegram_id) {
     draftQ = draftQ.eq('user_telegram_id', Number(args.telegram_id));
@@ -268,13 +295,16 @@ export async function toolListRecentPosts(args: {
     draftQ = draftQ.eq('status', st);
     profQ = profQ.eq('status', st);
     spaceQ = spaceQ.eq('status', st);
+    spaceFallbackQ = spaceFallbackQ.eq('status', st);
   }
   if (args.subcity) {
     const sub = sanitizeFilterToken(args.subcity);
     spaceQ = spaceQ.ilike('neighborhood', `%${sub}%`);
+    spaceFallbackQ = spaceFallbackQ.ilike('neighborhood', `%${sub}%`);
   }
 
-  const [draftRes, profRes, spaceRes] = await Promise.all([draftQ, profQ, spaceQ]);
+  const [draftRes, profRes, spacePrimaryRes] = await Promise.all([draftQ, profQ, spaceQ]);
+  const spaceRes = spacePrimaryRes.error ? await spaceFallbackQ : spacePrimaryRes;
   let drafts = (draftRes.data || []).map(compactDraft);
   let profiles = (profRes.data || []).map(compactProfile);
 
@@ -337,12 +367,28 @@ export async function toolGetUserTimeline(args: { identifier: string }) {
     return { found: false, message: `No user or post found matching "${clean}".` };
   }
 
+  const queryTimelineSpaceDrafts = async () => {
+    const primary = await supabaseAdmin
+      .from('pending_space_drafts')
+      .select('id, title, neighborhood, price_per_month, status, channel_message_id, created_at')
+      .eq('homeowner_telegram_id', tgId)
+      .order('created_at', { ascending: false })
+      .limit(15);
+    if (!primary.error) return primary;
+    return await supabaseAdmin
+      .from('pending_space_drafts')
+      .select('id, title, neighborhood, price_per_month, status, created_at')
+      .eq('homeowner_telegram_id', tgId)
+      .order('created_at', { ascending: false })
+      .limit(15);
+  };
+
   const [userRes, profRes, draftsRes, rmRes, spaceDraftsRes, ordersRes] = await Promise.all([
     supabaseAdmin.from('users').select('*').eq('telegram_id', tgId).maybeSingle(),
     profileRow ? Promise.resolve({ data: profileRow }) : supabaseAdmin.from('profiles').select('*').eq('telegram_id', tgId).maybeSingle(),
     supabaseAdmin.from('pending_roommate_drafts').select('*').eq('user_telegram_id', tgId).order('created_at', { ascending: false }).limit(25),
     supabaseAdmin.from('roommate_profiles').select('*').eq('user_telegram_id', tgId).order('created_at', { ascending: false }).limit(15),
-    supabaseAdmin.from('pending_space_drafts').select('id, title, neighborhood, price_per_month, status, channel_message_id, created_at').eq('homeowner_telegram_id', tgId).order('created_at', { ascending: false }).limit(15),
+    queryTimelineSpaceDrafts(),
     supabaseAdmin.from('orders').select('id, amount, payment_status, transaction_reference, order_type, target_id, verified_at, created_at').or(`buyer_telegram_id.eq.${tgId},renter_telegram_id.eq.${tgId}`).order('created_at', { ascending: false }).limit(20),
   ]);
 

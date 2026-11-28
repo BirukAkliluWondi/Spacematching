@@ -14,6 +14,7 @@ import {
  saveDraft,
  getRoommateDraft,
  saveRoommateDraft,
+ markRoommateDraftClosed,
  getAllSpaceDrafts,
  getAllRoommateDrafts,
  preloadSession,
@@ -177,6 +178,11 @@ export async function POST(request: Request) {
  const valid = a.length === b.length && nodeCrypto.timingSafeEqual(a, b);
  if (!valid) {
  return NextResponse.json({ ok: false, error: 'Unauthorized webhook' }, { status: 401 });
+ }
+ } else if (process.env.NODE_ENV === 'production') {
+ console.warn('[webhook] SECURITY WARNING: TELEGRAM_WEBHOOK_SECRET is not set in production.');
+ if (process.env.REQUIRE_WEBHOOK_SECRET === 'true') {
+ return NextResponse.json({ ok: false, error: 'Webhook secret not configured' }, { status: 503 });
  }
  }
  const update = await request.json();
@@ -533,16 +539,11 @@ export async function POST(request: Request) {
  channelMsgId = pCode.channel_message_id;
  displayCode = pCode.display_code;
  } else {
- const { data: rmCode } = await supabaseAdmin
- .from('roommate_profiles')
- .select('*')
- .ilike('display_code', rawClean)
- .maybeSingle();
-
- if (rmCode) {
- targetProfile = rmCode;
- channelMsgId = rmCode.channel_message_id;
- displayCode = rmCode.display_code || rawClean.toUpperCase();
+ const draftFallback = await getRoommateDraft(rawClean);
+ if (draftFallback) {
+ targetProfile = draftFallback;
+ channelMsgId = draftFallback.channel_message_id || null;
+ displayCode = draftFallback.display_code || rawClean.toUpperCase();
  }
  }
 
@@ -598,13 +599,22 @@ export async function POST(request: Request) {
  .eq('channel_message_id', channelMsgId);
 
  if (safeCode && safeCode !== 'CHANNEL_POST') {
- await supabaseAdmin
+ const draftCloseRes = await supabaseAdmin
  .from('pending_roommate_drafts')
  .update({
  status: 'archived',
  updated_at: new Date().toISOString(),
  })
  .or(`id.ilike.${safeCode},display_code.ilike.${safeCode},channel_message_id.eq.${channelMsgId}`);
+ if (draftCloseRes.error && isMissingColumnError(draftCloseRes.error)) {
+ await supabaseAdmin
+ .from('pending_roommate_drafts')
+ .update({
+ status: 'archived',
+ updated_at: new Date().toISOString(),
+ })
+ .ilike('id', safeCode);
+ }
  } else if (channelMsgId) {
  await supabaseAdmin
  .from('pending_roommate_drafts')
@@ -614,6 +624,7 @@ export async function POST(request: Request) {
  })
  .eq('channel_message_id', channelMsgId);
  }
+ await markRoommateDraftClosed(displayCode);
  } catch (dbErr) {
  console.error('Error updating profile status to closed in DB:', dbErr);
  }
@@ -675,10 +686,14 @@ export async function POST(request: Request) {
 
  try {
  const rmQ = isUuidKey
- ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, display_code, channel_message_id').eq('id', listingKey).maybeSingle()
- : supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, display_code, channel_message_id').ilike('display_code', displayCode).maybeSingle();
+ ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id').eq('id', listingKey).maybeSingle()
+ : matchedProfile?.telegram_id
+ ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id').eq('user_telegram_id', Number(matchedProfile.telegram_id)).order('created_at', { ascending: false }).limit(1).maybeSingle()
+ : null;
+ if (rmQ) {
  const { data: rm } = await rmQ;
  if (rm) matchedRm = rm;
+ }
  } catch {}
 
  const ownsListing =
@@ -729,22 +744,29 @@ export async function POST(request: Request) {
  .from('roommate_profiles')
  .update({ status: 'archived', updated_at: new Date().toISOString() })
  .eq('id', listingKey);
- } else if (safeCode && safeCode !== 'Listing') {
+ } else if (matchedProfile?.telegram_id) {
  await supabaseAdmin
  .from('roommate_profiles')
  .update({ status: 'archived', updated_at: new Date().toISOString() })
- .ilike('display_code', safeCode);
+ .eq('user_telegram_id', Number(matchedProfile.telegram_id));
  }
  } catch {}
 
  if (safeCode && safeCode !== 'Listing') {
  try {
- await supabaseAdmin
+ const draftCloseRes = await supabaseAdmin
  .from('pending_roommate_drafts')
  .update({ status: 'archived', updated_at: new Date().toISOString() })
  .or(`id.ilike.${safeCode},display_code.ilike.${safeCode}`);
+ if (draftCloseRes.error && isMissingColumnError(draftCloseRes.error)) {
+ await supabaseAdmin
+ .from('pending_roommate_drafts')
+ .update({ status: 'archived', updated_at: new Date().toISOString() })
+ .ilike('id', safeCode);
+ }
  } catch {}
  }
+ await markRoommateDraftClosed(displayCode);
 
  invalidatePublicFeedsCache();
 
@@ -5042,13 +5064,10 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  if (pExisting) {
  targetProfile = pExisting;
  } else {
- const { data: createdTarget } = await supabaseAdmin
- .from('profiles')
- .upsert({
+ const baseTargetPayload = {
  telegram_id: targetProfile.telegram_id,
  display_code: targetProfile.display_code || `RM${String(targetProfile.telegram_id).slice(-4)}`,
  gender: targetProfile.gender || targetProfile.my_gender || 'Member',
- preferred_gender: targetProfile.preferred_gender || 'Any',
  locations: targetProfile.locations || targetProfile.preferred_subcity || ['Addis Ababa'],
  budget_min: targetProfile.budget_min || 0,
  budget_max: targetProfile.budget_max || 10000,
@@ -5059,9 +5078,24 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  kyc_status: 'verified',
  status: 'active',
  onboarding_step: 'completed',
- }, { onConflict: 'telegram_id' })
+ };
+ const primaryTargetRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(
+ { ...baseTargetPayload, preferred_gender: targetProfile.preferred_gender || 'Any' },
+ { onConflict: 'telegram_id' }
+ )
  .select('*')
  .single();
+ let createdTarget = primaryTargetRes.data;
+ if (primaryTargetRes.error && isMissingColumnError(primaryTargetRes.error)) {
+ const fbTargetRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(baseTargetPayload, { onConflict: 'telegram_id' })
+ .select('*')
+ .single();
+ createdTarget = fbTargetRes.data;
+ }
  if (createdTarget) targetProfile = createdTarget;
  }
  }
@@ -6784,13 +6818,10 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  }
  const hostTelegramId = hostTgId && hostTgId !== 0 ? hostTgId : -(2000000000 + Math.abs(syntheticHash || 1001));
  const safeDisplayCode = (codeForNotice || `SPACE${cleanCodeLookup.slice(0, 8)}`).toUpperCase().replace(/^#/, '');
- const { data: createdSpaceHost } = await supabaseAdmin
- .from('profiles')
- .upsert({
+ const baseSpaceHostPayload = {
  telegram_id: hostTelegramId,
  display_code: safeDisplayCode,
  gender: 'Any',
- preferred_gender: targetPreferredGender || 'Any',
  locations: [hostSubcity],
  budget_min: 0,
  budget_max: hostBudget,
@@ -6801,9 +6832,24 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  kyc_status: 'verified',
  status: 'active',
  onboarding_step: 'completed',
- }, { onConflict: 'telegram_id' })
+ };
+ const primarySpaceHostRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(
+ { ...baseSpaceHostPayload, preferred_gender: targetPreferredGender || 'Any' },
+ { onConflict: 'telegram_id' }
+ )
  .select('id')
  .maybeSingle();
+ let createdSpaceHost = primarySpaceHostRes.data;
+ if (primarySpaceHostRes.error && isMissingColumnError(primarySpaceHostRes.error)) {
+ const fbSpaceHostRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(baseSpaceHostPayload, { onConflict: 'telegram_id' })
+ .select('id')
+ .maybeSingle();
+ createdSpaceHost = fbSpaceHostRes.data;
+ }
  if (createdSpaceHost?.id) {
  canonicalProfileId = createdSpaceHost.id;
  }
@@ -7359,13 +7405,10 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  const syntheticTgId = - (1000000000 + codeDigits);
 
  // 1. Save to Supabase profiles with unique synthetic ID and admin tracking
- const { data: savedProfile, error: saveErr } = await supabaseAdmin
- .from('profiles')
- .upsert({
+ const baseAdminPostPayload = {
  telegram_id: syntheticTgId,
  display_code: displayCode,
  gender: draft.gender || 'Any',
- preferred_gender: prefGenderStr,
  locations: subcities,
  budget_min: budgetMin,
  budget_max: budgetNum,
@@ -7376,9 +7419,23 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  telegram_username: contactUsername,
  phone_number: contactPhone,
  full_name: contactName,
- }, { onConflict: 'display_code' })
+ };
+ const primarySaveRes = await supabaseAdmin
+ .from('profiles')
+ .upsert({ ...baseAdminPostPayload, preferred_gender: prefGenderStr }, { onConflict: 'display_code' })
  .select('*')
  .single();
+ let savedProfile = primarySaveRes.data;
+ let saveErr = primarySaveRes.error;
+ if (saveErr && isMissingColumnError(saveErr)) {
+ const fbSaveRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(baseAdminPostPayload, { onConflict: 'display_code' })
+ .select('*')
+ .single();
+ savedProfile = fbSaveRes.data;
+ saveErr = fbSaveRes.error;
+ }
 
  if (saveErr) {
  console.error('Error saving admin post to profiles:', saveErr);
@@ -7455,16 +7512,42 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  const channelMsgId = postRes?.result?.message_id;
 
- // 4. Update channel_message_id in DB
+ // 4. Update channel_message_id in DB & draft store (including JSON metadata fallback)
  if (channelMsgId) {
  await supabaseAdmin
  .from('profiles')
  .update({ channel_message_id: channelMsgId })
  .ilike('display_code', displayCode);
- await supabaseAdmin
+ await saveRoommateDraft({
+ id: savedProfile?.id || displayCode,
+ user_telegram_id: syntheticTgId,
+ display_code: displayCode,
+ user_name: contactName,
+ username: contactUsername,
+ age: 24,
+ my_gender: draft.gender || 'Any',
+ preferred_gender: prefGenderStr,
+ preferred_subcity: subcities,
+ budget_min: budgetMin,
+ budget_max: budgetNum,
+ house_rules: cleanHouseRules,
+ lifestyle_bio: bioStr,
+ preferred_roommate: 'Clean, respectful, and compatible housemate.',
+ listing_category: isSpace ? 'space_available' : 'seeker',
+ channel_message_id: channelMsgId,
+ status: 'approved',
+ unlock_fee: 100,
+ fayda_status: 'verified',
+ created_at: new Date().toISOString(),
+ updated_at: new Date().toISOString(),
+ });
+ const draftMsgUpd = await supabaseAdmin
  .from('pending_roommate_drafts')
- .update({ channel_message_id: channelMsgId })
- .ilike('display_code', displayCode);
+ .update({ channel_message_id: channelMsgId, updated_at: new Date().toISOString() })
+ .ilike('id', displayCode);
+ if (draftMsgUpd.error && isMissingColumnError(draftMsgUpd.error)) {
+ // Already stored inside fayda_document_url JSON by saveRoommateDraft above
+ }
  }
 
  await clearSession(chatId);
@@ -8405,10 +8488,25 @@ ${res.message}
  }
 
  try {
+ const existingApproveDraft = await getRoommateDraft(targetCode);
+ if (existingApproveDraft) {
+ await saveRoommateDraft({
+ ...existingApproveDraft,
+ channel_message_id: channelMsgId || existingApproveDraft.channel_message_id,
+ status: 'approved',
+ updated_at: new Date().toISOString(),
+ });
+ }
+ const draftApproveRes = await supabaseAdmin
+ .from('pending_roommate_drafts')
+ .update({ status: 'approved', channel_message_id: channelMsgId, updated_at: new Date().toISOString() })
+ .ilike('id', targetCode);
+ if (draftApproveRes.error && isMissingColumnError(draftApproveRes.error)) {
  await supabaseAdmin
  .from('pending_roommate_drafts')
- .update({ status: 'approved', channel_message_id: channelMsgId })
+ .update({ status: 'approved', updated_at: new Date().toISOString() })
  .ilike('id', targetCode);
+ }
  } catch {}
 
  const targetChannel = await getPrimaryChannel();

@@ -75,7 +75,7 @@ export async function extractReceiptViaGroqVision(
           },
         ],
         temperature: 0,
-        max_tokens: 180,
+        max_tokens: 650,
       }),
       signal: AbortSignal.timeout(12000),
     });
@@ -88,7 +88,11 @@ export async function extractReceiptViaGroqVision(
     const rawContent = String(data?.choices?.[0]?.message?.content || '').trim();
     if (!rawContent) return { isReceipt: false };
 
-    const stripped = rawContent.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+    const stripped = rawContent
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/```(?:json)?/gi, '')
+      .replace(/```/g, '')
+      .trim();
     const jsonMatch = stripped.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return { isReceipt: false };
 

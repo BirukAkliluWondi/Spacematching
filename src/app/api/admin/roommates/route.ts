@@ -167,8 +167,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: `Failed to create profile: ${profileError.message}` }, { status: 500 });
     }
 
-    // 4. Step C: Insert into roommate_profiles
-    const { error: rmError } = await supabaseAdmin.from('roommate_profiles').insert({
+    // 4. Step C: Upsert into roommate_profiles without duplicating rows for the same synthetic user
+    const rmPayload = {
       user_telegram_id: synTgId,
       my_gender: gender,
       preferred_gender: safePrefGender,
@@ -178,11 +178,24 @@ export async function POST(request: Request) {
       lifestyle_bio: bio.trim(),
       unlock_fee: 100,
       status: 'approved',
-      created_at: new Date().toISOString(),
-    });
+      updated_at: new Date().toISOString(),
+    };
+    const { data: existingRm } = await supabaseAdmin
+      .from('roommate_profiles')
+      .select('id')
+      .eq('user_telegram_id', synTgId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const { error: rmError } = existingRm?.id
+      ? await supabaseAdmin.from('roommate_profiles').update(rmPayload).eq('id', existingRm.id)
+      : await supabaseAdmin
+          .from('roommate_profiles')
+          .insert({ ...rmPayload, created_at: new Date().toISOString() });
 
     if (rmError) {
-      console.error('[admin/roommates] roommate_profiles insert error:', rmError.message);
+      console.error('[admin/roommates] roommate_profiles upsert error:', rmError.message);
       return NextResponse.json({ success: false, error: `Failed to register roommate profile: ${rmError.message}` }, { status: 500 });
     }
 

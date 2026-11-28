@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { verifyAdminRequest } from '@/lib/admin-auth';
+import { invalidateSpacesFeedCache } from '@/lib/cache';
 import {
   broadcastListingToChannel,
   deleteChannelPost,
@@ -74,6 +75,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: 'listingId is required' }, { status: 400 });
       }
       const res = await broadcastListingToChannel(listingId);
+      invalidateSpacesFeedCache();
       return NextResponse.json(res);
     }
 
@@ -84,7 +86,7 @@ export async function POST(request: Request) {
 
       let msgIdToDelete = messageId;
 
-      // If listingId provided, fetch its channel_message_id first and update space status to archived in DB
+      // If listingId provided, fetch its channel_message_id safely and update space status to archived in DB
       if (listingId) {
         if (!msgIdToDelete) {
           const { data: spRow } = await supabaseAdmin
@@ -94,12 +96,22 @@ export async function POST(request: Request) {
             .maybeSingle();
           if (spRow?.channel_message_id) {
             msgIdToDelete = spRow.channel_message_id;
+          } else {
+            const { data: spDraft } = await supabaseAdmin
+              .from('pending_space_drafts')
+              .select('channel_message_id')
+              .eq('id', listingId)
+              .maybeSingle();
+            if (spDraft?.channel_message_id) {
+              msgIdToDelete = spDraft.channel_message_id;
+            }
           }
         }
         await supabaseAdmin
           .from('spaces')
           .update({ status: 'archived', updated_at: new Date().toISOString() })
           .eq('id', listingId);
+        invalidateSpacesFeedCache();
       }
 
       if (msgIdToDelete) {
@@ -128,13 +140,18 @@ export async function POST(request: Request) {
       }
 
       await supabaseAdmin.from('space_images').delete().eq('space_id', listingId);
-      await supabaseAdmin.from('orders').delete().eq('space_id', listingId);
+      // Preserve completed orders & revenue history by detaching space_id rather than deleting order records
+      await supabaseAdmin
+        .from('orders')
+        .update({ space_id: null, updated_at: new Date().toISOString() })
+        .eq('space_id', listingId);
       const { error } = await supabaseAdmin.from('spaces').delete().eq('id', listingId);
 
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
 
+      invalidateSpacesFeedCache();
       return NextResponse.json({
         success: true,
         message: `Listing ${listingId} permanently deleted from database.`,

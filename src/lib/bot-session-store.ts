@@ -738,6 +738,30 @@ const _allRoommateDraftsCache = new ResilientMemoryCache<Record<string, Roommate
   defaultStaleIfErrorMs: 5 * 60_000,
 });
 
+export function invalidateRoommateDraftCache(codeOrId?: string): void {
+  _allRoommateDraftsCache.clear();
+  if (codeOrId) {
+    const clean = codeOrId.trim().replace(/^#/, '').toLowerCase();
+    _roommateDraftsCache.delete(clean);
+  } else {
+    _roommateDraftsCache.clear();
+  }
+}
+
+export async function markRoommateDraftClosed(codeOrId: string): Promise<void> {
+  const clean = (codeOrId || '').trim().replace(/^#/, '');
+  if (!clean) return;
+  const cached = _roommateDraftsCache.get(clean.toLowerCase());
+  if (cached) {
+    cached.status = 'rejected' as any; // keep typing safe; DB uses 'archived'
+    (cached as any).status = 'archived';
+    _roommateDraftsCache.set(clean.toLowerCase(), cached);
+  }
+  invalidateRoommateDraftCache(clean);
+  invalidateRoommatesFeedCache();
+  invalidateMatchmakerPoolCache();
+}
+
 export async function getAllRoommateDrafts(): Promise<Record<string, RoommateProfileDraft>> {
   let baseDrafts: Record<string, RoommateProfileDraft> = {};
   try {
@@ -914,6 +938,16 @@ export async function getNextSpmarbrCode(category: 'seeker' | 'space_available' 
   const minStart = category === 'space_available' ? 1 : 5;
   const catKey = category === 'space_available' ? 'space_available' : 'seeker';
   const seqSentinelId = category === 'space_available' ? -5000002 : -5000001;
+  const lockKey = `seq_alloc:${catKey}`;
+
+  let acquired = await acquireActionLock(lockKey, 5000);
+  if (!acquired) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await new Promise((r) => setTimeout(r, 150 + attempt * 100));
+      acquired = await acquireActionLock(lockKey, 5000);
+      if (acquired) break;
+    }
+  }
 
   try {
     const [{ data: profileCodes }, { data: draftIds }, { data: seqRow }] = await Promise.all([
@@ -977,6 +1011,10 @@ export async function getNextSpmarbrCode(category: 'seeker' | 'space_available' 
     const fallbackNum = fallbackMax + 1;
     _lastAllocatedSequence[catKey] = fallbackNum;
     return `${prefix}${fallbackNum}`;
+  } finally {
+    if (acquired) {
+      await releaseActionLock(lockKey);
+    }
   }
 }
 

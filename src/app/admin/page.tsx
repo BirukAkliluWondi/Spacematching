@@ -770,8 +770,8 @@ export default function AdminPage() {
  </h2>
  <p className="text-xs text-slate-400 mt-1">
  Compose a custom text or photo post. The system will automatically attach the{' '}
- <span className="text-emerald-400 font-semibold">" በቦት እዘዝ (Order in Bot)"</span>{' '}
- inline button to your post in the channel.
+ <span className="text-emerald-400 font-semibold">&quot;Search for a Roommate&quot;</span>{' '}
+ and <span className="text-emerald-400 font-semibold">&quot;Post Profile&quot;</span> inline buttons to your post in the channel.
  </p>
  </div>
 
