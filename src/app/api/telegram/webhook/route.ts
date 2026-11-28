@@ -636,6 +636,136 @@ export async function POST(request: Request) {
  }
  };
 
+ // Shared helper for owner 1-tap post closure or admin-confirmed post closure after connection
+ const closeListingAndChannelPost = async (params: {
+ chatId: number;
+ listingKey: string;
+ allowAdminOverride?: boolean;
+ }): Promise<{
+ authorized: boolean;
+ displayCode: string;
+ primaryChannel: string;
+ channelClosed: boolean;
+ channelMsgId?: number;
+ }> => {
+ const { chatId, listingKey, allowAdminOverride = false } = params;
+ const primaryChannel = String(await getPrimaryChannel());
+ const isUuidKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(listingKey);
+ let displayCode = !isUuidKey ? listingKey.toUpperCase().replace(/^#/, '') : 'Listing';
+ let channelMsgId: number | undefined;
+ let isAdmin = false;
+
+ if (allowAdminOverride) {
+ const adminIds = await getAdminIds();
+ isAdmin = adminIds.includes(chatId);
+ }
+
+ // Look up candidate records across profiles, roommate_profiles, and drafts to verify ownership and resolve channel_message_id
+ let matchedProfile: any = null;
+ let matchedRm: any = null;
+ const draftMeta = !isUuidKey && displayCode !== 'Listing' ? await getRoommateDraft(displayCode) : null;
+
+ try {
+ const pQ = isUuidKey
+ ? supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id').eq('id', listingKey).maybeSingle()
+ : supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id').ilike('display_code', displayCode).maybeSingle();
+ const { data: p } = await pQ;
+ if (p) matchedProfile = p;
+ } catch {}
+
+ try {
+ const rmQ = isUuidKey
+ ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, display_code, channel_message_id').eq('id', listingKey).maybeSingle()
+ : supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, display_code, channel_message_id').ilike('display_code', displayCode).maybeSingle();
+ const { data: rm } = await rmQ;
+ if (rm) matchedRm = rm;
+ } catch {}
+
+ const ownsListing =
+ isAdmin ||
+ Number(matchedProfile?.telegram_id || 0) === chatId ||
+ Number(matchedRm?.user_telegram_id || 0) === chatId ||
+ Number(draftMeta?.user_telegram_id || 0) === chatId;
+
+ if (!ownsListing) {
+ return {
+ authorized: false,
+ displayCode,
+ primaryChannel,
+ channelClosed: false,
+ };
+ }
+
+ if (matchedProfile?.display_code) displayCode = matchedProfile.display_code;
+ if (matchedRm?.display_code && displayCode === 'Listing') displayCode = matchedRm.display_code;
+ if (draftMeta?.display_code && displayCode === 'Listing') displayCode = draftMeta.display_code;
+
+ channelMsgId =
+ matchedProfile?.channel_message_id ||
+ matchedRm?.channel_message_id ||
+ draftMeta?.channel_message_id ||
+ undefined;
+
+ const safeCode = displayCode.replace(/[^a-zA-Z0-9_-]/g, '');
+
+ try {
+ if (matchedProfile?.id) {
+ await supabaseAdmin.from('profiles').update({ status: 'matched' }).eq('id', matchedProfile.id);
+ } else if (isUuidKey) {
+ await supabaseAdmin.from('profiles').update({ status: 'matched' }).eq('id', listingKey);
+ } else if (safeCode && safeCode !== 'Listing') {
+ await supabaseAdmin.from('profiles').update({ status: 'matched' }).ilike('display_code', safeCode);
+ }
+ } catch {}
+
+ try {
+ if (matchedRm?.id) {
+ await supabaseAdmin
+ .from('roommate_profiles')
+ .update({ status: 'archived', updated_at: new Date().toISOString() })
+ .eq('id', matchedRm.id);
+ } else if (isUuidKey) {
+ await supabaseAdmin
+ .from('roommate_profiles')
+ .update({ status: 'archived', updated_at: new Date().toISOString() })
+ .eq('id', listingKey);
+ } else if (safeCode && safeCode !== 'Listing') {
+ await supabaseAdmin
+ .from('roommate_profiles')
+ .update({ status: 'archived', updated_at: new Date().toISOString() })
+ .ilike('display_code', safeCode);
+ }
+ } catch {}
+
+ if (safeCode && safeCode !== 'Listing') {
+ try {
+ await supabaseAdmin
+ .from('pending_roommate_drafts')
+ .update({ status: 'archived', updated_at: new Date().toISOString() })
+ .or(`id.ilike.${safeCode},display_code.ilike.${safeCode}`);
+ } catch {}
+ }
+
+ invalidatePublicFeedsCache();
+
+ let channelClosed = false;
+ if (channelMsgId) {
+ try {
+ channelClosed = Boolean(await updateChannelPostAsMatched(channelMsgId, displayCode, undefined, primaryChannel));
+ } catch (err) {
+ console.error('[closeListingAndChannelPost] Failed to update channel post:', err);
+ }
+ }
+
+ return {
+ authorized: true,
+ displayCode,
+ primaryChannel,
+ channelClosed,
+ channelMsgId,
+ };
+ };
+
  // Helper: Admin Search Post by Code (#SPMARBR... / #SPMARWR...)
  const executeAdminPostSearch = async (
  chatId: number,
@@ -4117,6 +4247,31 @@ ${postPreview}
  await tgSend(targetNotifyId, getDisclaimerText(targetIsAm));
  await tgSend(targetNotifyId, requesterContact.text, requesterContact.markup);
  }
+
+ // Ask listing owner (or assigned Admin for concierge listings) whether to close the channel post now
+ try {
+ const rawCodeForClose = String((match as any).target_display_code || targetData?.display_code || '').trim().replace(/^#/, '');
+ const targetKeyForClose = rawCodeForClose || String(targetData?.id || '').trim();
+ const closeMsgId = Number((match as any).target_channel_message_id || targetData?.channel_message_id || 0) || undefined;
+ const draftStatusObj = rawCodeForClose ? await getRoommateDraft(rawCodeForClose) : null;
+ const targetCurrStatus = String(targetData?.status || '').toLowerCase();
+ const draftCurrStatus = String(draftStatusObj?.status || '').toLowerCase();
+ const alreadyClosed = ['matched', 'closed', 'archived', 'rejected', 'rented'].includes(targetCurrStatus) ||
+ ['archived', 'matched', 'closed'].includes(draftCurrStatus);
+
+ if (targetKeyForClose && !alreadyClosed && (closeMsgId || /^SPMAR/i.test(rawCodeForClose) || targetCurrStatus === 'active')) {
+ const labelCode = rawCodeForClose ? `#${escapeHtml(rawCodeForClose)}` : 'your listing';
+ const closePromptText = `<b>Close Channel Post? / ማስታወቂያው ይዘጋ?</b>\n\n<blockquote>You are now connected! Should we mark channel post <b>${labelCode}</b> as <b>CLOSED / MATCHED</b> so others see it is already matched?\n\nግንኙነቱ ተሳክቷል! ሌሎች ሰዎች ቀድሞውኑ እንደተዛመደ እንዲያዩ የቻናል ማስታወቂያ <b>${labelCode}</b> እንደተዘጋ ምልክት እናድርግበት?</blockquote>`;
+ await tgSend(targetNotifyId, closePromptText, {
+ inline_keyboard: [
+ [{ text: 'Yes, Close Post / አዎ ዝጋው', callback_data: `confirm_close_post:${targetKeyForClose}` }],
+ [{ text: 'Keep Post Open / ክፍት ይሁን', callback_data: `keep_post_open:${targetKeyForClose}` }],
+ ],
+ });
+ }
+ } catch (closePromptErr) {
+ console.warn('[revealMutualMatchContacts] post-close confirmation prompt warning:', closePromptErr);
+ }
  }
  } finally {
  await releaseActionLock(`match_unlock:${matchId}`);
@@ -4807,10 +4962,16 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  }
 
  const targetStatus = String(targetProfile.status || '').toLowerCase();
- if (['matched', 'closed', 'archived', 'rejected', 'rented'].includes(targetStatus)) {
+ const draftEarlyStatus = targetPostContext?.listingCode
+ ? String((await getRoommateDraft(targetPostContext.listingCode))?.status || '').toLowerCase()
+ : '';
+ const closedStatusSet = new Set(['matched', 'closed', 'archived', 'rejected', 'rented']);
+ if (closedStatusSet.has(targetStatus) || closedStatusSet.has(draftEarlyStatus)) {
+ const matchedCode = String(targetPostContext?.listingCode || targetProfile.display_code || '').replace(/^#/, '');
+ const codeLabel = matchedCode ? ` <b>#${escapeHtml(matchedCode)}</b>` : '';
  await sendOrEditCard(
  chatId,
- `<b>Listing Closed / ማስታወቂያው ተዘግቷል</b>\n\n<blockquote>This roommate or space listing is already closed/matched.\nይህ ማስታወቂያ ቀድሞውኑ ተዘግቷል ወይም ተዛምዷል።</blockquote>`,
+ `<b>Already Matched / ቀድሞውኑ ተዛምዷል</b>\n\n<blockquote>This listing${codeLabel} is already matched and closed.\nይህ ማስታወቂያ${codeLabel} ቀድሞውኑ ተዛምዷል፤ ተዘግቷል።</blockquote>`,
  [[{ text: 'Browse Open Matches / ሌሎችን እይ', callback_data: 'matchmaker_start' }], [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
  messageIdToEdit
  );
@@ -9220,60 +9381,36 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  return NextResponse.json({ ok: true });
  }
 
- // User Self-Close Channel Listing Callback
- if (callbackData.startsWith('user_close_listing:') || callbackData.startsWith('user_delete_listing:')) {
+ // User Self-Close / Post-Match Confirm-Close Channel Listing Callbacks
+ if (
+ callbackData.startsWith('user_close_listing:') ||
+ callbackData.startsWith('user_delete_listing:') ||
+ callbackData.startsWith('confirm_close_post:')
+ ) {
  const isDelete = callbackData.startsWith('user_delete_listing:');
- const listingKey = callbackData.split(':')[1];
- const isUuidKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(listingKey);
- let displayCode = !isUuidKey ? listingKey.toUpperCase().replace(/^#/, '') : 'Listing';
- let channelMsgId: number | undefined;
- const primaryChannel = await getPrimaryChannel();
+ const isConfirmClose = callbackData.startsWith('confirm_close_post:');
+ const listingKey = callbackData.slice(callbackData.indexOf(':') + 1).trim();
+ const closeResult = await closeListingAndChannelPost({
+ chatId,
+ listingKey,
+ allowAdminOverride: isConfirmClose,
+ });
 
- try {
- const pMatch = isUuidKey
-   ? supabaseAdmin.from('profiles').update({ status: 'matched' }).eq('id', listingKey).eq('telegram_id', chatId).select('display_code, channel_message_id').maybeSingle()
-   : supabaseAdmin.from('profiles').update({ status: 'matched' }).ilike('display_code', displayCode).eq('telegram_id', chatId).select('display_code, channel_message_id').maybeSingle();
- const { data: p } = await pMatch;
- if (p) {
- displayCode = p.display_code || displayCode;
- channelMsgId = p.channel_message_id;
- }
- } catch {}
-
- try {
- const rmQ = isUuidKey
-   ? supabaseAdmin.from('roommate_profiles').update({ status: 'archived', updated_at: new Date().toISOString() }).eq('id', listingKey).eq('user_telegram_id', chatId).select('display_code, channel_message_id').maybeSingle()
-   : supabaseAdmin.from('roommate_profiles').update({ status: 'archived', updated_at: new Date().toISOString() }).ilike('display_code', displayCode).eq('user_telegram_id', chatId).select('display_code, channel_message_id').maybeSingle();
- const { data: rm } = await rmQ;
- if (rm) {
- if (rm.display_code) displayCode = rm.display_code;
- if (rm.channel_message_id) channelMsgId = rm.channel_message_id;
- }
- } catch {}
-
- if (displayCode && displayCode !== 'Listing') {
- try {
- await supabaseAdmin
- .from('pending_roommate_drafts')
- .update({ status: 'archived', updated_at: new Date().toISOString() })
- .eq('user_telegram_id', chatId)
- .or(`id.ilike.${displayCode},display_code.ilike.${displayCode}`);
- } catch {}
+ if (!closeResult.authorized) {
+ await sendOrEditCard(
+ chatId,
+ `<b>Access Denied / ፈቃድ የለም</b>\n\n<blockquote>Only the post owner or an administrator can close this listing.\nይህን ማስታወቂያ መዝጋት የሚችለው የማስታወቂያው ባለቤት ወይም አድሚን ብቻ ነው።</blockquote>`,
+ [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
  }
 
- let channelClosed = false;
- if (channelMsgId) {
- try {
- channelClosed = Boolean(await updateChannelPostAsMatched(channelMsgId, displayCode, undefined, primaryChannel));
- } catch (err) {
- console.error('Failed to update channel post:', err);
- }
- }
-
+ const { displayCode, primaryChannel, channelClosed } = closeResult;
  const actionTitle = isDelete ? 'Listing Removed / ማስታወቂያው ተሰርዟል' : 'Listing Marked as Closed / ማስታወቂያው ተዘግቷል';
  const channelDetail = channelClosed
- ? `Post <b>#${escapeHtml(displayCode)}</b> has been updated on ${escapeHtml(primaryChannel)} with closed banner and contact buttons removed.\n\nማስታወቂያ <b>#${escapeHtml(displayCode)}</b> በቻናሉ ላይ ተዘግቷል፤ የግንኙነት ቁልፎችም ተነስተዋል።`
- : `Listing <b>#${escapeHtml(displayCode)}</b> has been closed and removed from active matches.\n\nማስታወቂያ <b>#${escapeHtml(displayCode)}</b> ተዘግቷል።`;
+ ? `Post <b>#${escapeHtml(displayCode)}</b> is now marked <b>CLOSED</b> on ${escapeHtml(primaryChannel)}. Future connect attempts will show <b>Already Matched</b>.\n\nማስታወቂያ <b>#${escapeHtml(displayCode)}</b> በቻናሉ ላይ ተዘግቷል፤ ማንም ሰው ቢጫን <b>ቀድሞውኑ ተዛምዷል</b> የሚል መልዕክት ያያል።`
+ : `Listing <b>#${escapeHtml(displayCode)}</b> has been closed. Future connect attempts will show <b>Already Matched</b>.\n\nማስታወቂያ <b>#${escapeHtml(displayCode)}</b> ተዘግቷል፤ ማንም ሰው ቢጫን <b>ቀድሞውኑ ተዛምዷል</b> የሚል መልዕክት ያያል።`;
 
  await sendOrEditCard(
  chatId,
@@ -9281,6 +9418,21 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  [
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Post New / አዲስ ልጠፍ', callback_data: 'post_profile_start' }],
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
+
+ if (callbackData.startsWith('keep_post_open:')) {
+ const listingKey = callbackData.slice(callbackData.indexOf(':') + 1).trim();
+ const cleanCode = listingKey.toUpperCase().replace(/^#/, '');
+ await sendOrEditCard(
+ chatId,
+ `<b>Post Kept Open / ማስታወቂያው ክፍት ሆኗል</b>\n\n<blockquote>Listing <b>#${escapeHtml(cleanCode)}</b> remains open on the channel. You can close it anytime from <b>My Listings</b>.\n\nማስታወቂያ <b>#${escapeHtml(cleanCode)}</b> በቻናሉ ላይ ክፍት ሆኖ ይቀጥላል። በፈለጉት ሰዓት ከ<b>ማስታወቂያዎቼ</b> መዝጋት ይችላሉ።</blockquote>`,
+ [
+ [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
  ],
  msgId
@@ -10403,11 +10555,17 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  return NextResponse.json({ ok: true });
  }
 
- // Check if listing is closed / matched / archived / rejected
- if (['matched', 'closed', 'archived', 'rejected', 'rented'].includes(String(targetProfile.status || '').toLowerCase())) {
+ // Check if listing or specific draft is closed / matched / archived / rejected
+ const reqDraftEarly = /^SPMAR(BR|WR)/i.test(lookupCode) ? await getRoommateDraft(lookupCode) : null;
+ const closedStatuses = new Set(['matched', 'closed', 'archived', 'rejected', 'rented']);
+ if (
+ closedStatuses.has(String(targetProfile.status || '').toLowerCase()) ||
+ (reqDraftEarly?.status && closedStatuses.has(String(reqDraftEarly.status).toLowerCase()))
+ ) {
+ const closedCodeDisplay = String(targetProfile.display_code || lookupCode).replace(/^#/, '');
  await sendOrEditCard(
  chatId,
- `<b>Listing Closed / ማስታወቂያው ተዘግቷል</b>\n\n Roommate <b>#${targetProfile.display_code || lookupCode}</b> has already found a match! \n\n<blockquote>This listing is officially closed. Browse other open roommates below: / ይህ ማስታወቂያ ተዘግቷል። ሌሎች ክፍት የቤት አጋሮችን ከታች ይመልከቱ:</blockquote>`,
+ `<b>Already Matched / ቀድሞውኑ ተዛምዷል</b>\n\nRoommate <b>#${escapeHtml(closedCodeDisplay)}</b> is already matched and this listing is closed!\n\n<blockquote>Browse other open roommates below: / ይህ ማስታወቂያ ቀድሞውኑ ተዛምዷል እና ተዘግቷል። ሌሎች ክፍት የቤት አጋሮችን ከታች ይመልከቱ:</blockquote>`,
  [
  [{ text: 'Find Roommates / የቤት አጋር ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'Post Seeker Profile / መረጃዬን ልለጥፍ', callback_data: 'seeker_flow' }],
