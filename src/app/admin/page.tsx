@@ -109,7 +109,7 @@ export default function AdminPage() {
   const sendAiMessage = async (promptText?: string) => {
     const query = (promptText ?? aiInput).trim();
     if (!query || aiLoading) return;
-    const nextHistory = aiMessages.map((m) => ({ role: m.role, content: m.content }));
+    const nextHistory = aiMessages.slice(-12).map((m) => ({ role: m.role, content: m.content }));
     setAiMessages((prev) => [...prev, { role: 'user', content: query }]);
     if (!promptText) setAiInput('');
     setAiLoading(true);
