@@ -1,0 +1,725 @@
+import { supabaseAdmin } from '@/lib/supabase-server';
+
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const PRIMARY_GROQ_MODEL = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+const FALLBACK_GROQ_MODEL = 'llama-3.1-8b-instant';
+
+export interface AdminAiMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AdminAiResult {
+  answer: string;
+  model: string;
+  toolsUsed: string[];
+}
+
+function sanitizeFilterToken(raw: string): string {
+  return raw.replace(/^[@#]/, '').replace(/[,()":*]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function parseJsonMeta(raw: unknown): Record<string, any> | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function compactUser(u: any) {
+  if (!u) return null;
+  return {
+    telegram_id: u.telegram_id,
+    first_name: u.first_name || null,
+    last_name: u.last_name || null,
+    username: u.username || null,
+    phone_number: u.phone_number || null,
+    fayda_status: u.fayda_status || null,
+    fayda_id_number: u.fayda_id_number || null,
+    fayda_dob: u.fayda_dob || null,
+    role: u.role || null,
+    created_at: u.created_at || null,
+  };
+}
+
+function compactProfile(p: any) {
+  if (!p) return null;
+  return {
+    id: p.id,
+    telegram_id: p.telegram_id,
+    display_code: p.display_code,
+    full_name: p.full_name || null,
+    telegram_username: p.telegram_username || null,
+    phone_number: p.phone_number || null,
+    gender: p.gender || null,
+    preferred_gender: p.preferred_gender || null,
+    age: p.age || null,
+    job: p.job || null,
+    locations: p.locations || [],
+    budget_min: p.budget_min ?? null,
+    budget_max: p.budget_max ?? null,
+    house_rules: p.house_rules || null,
+    roommate_traits: p.roommate_traits || null,
+    kyc_status: p.kyc_status || null,
+    status: p.status || null,
+    onboarding_step: p.onboarding_step || null,
+    channel_message_id: p.channel_message_id || null,
+    created_at: p.created_at || null,
+  };
+}
+
+function compactDraft(d: any) {
+  if (!d) return null;
+  const meta = parseJsonMeta(d.fayda_document_url);
+  return {
+    id: d.id,
+    display_code: meta?.display_code || d.id,
+    user_telegram_id: d.user_telegram_id,
+    user_name: d.user_name || null,
+    username: d.username || null,
+    contact_phone: meta?.contact_phone || meta?.phone_number || null,
+    listing_category: meta?.listing_category || null,
+    my_gender: d.my_gender || null,
+    preferred_gender: d.preferred_gender || null,
+    age: meta?.age || null,
+    preferred_subcity: d.preferred_subcity || [],
+    budget_min: d.budget_min ?? null,
+    budget_max: d.budget_max ?? null,
+    house_rules: meta?.house_rules || null,
+    lifestyle_bio: d.lifestyle_bio || null,
+    channel_message_id: meta?.channel_message_id || d.channel_message_id || null,
+    status: d.status || null,
+    created_at: d.created_at || null,
+    updated_at: d.updated_at || null,
+  };
+}
+
+// ── Read-Only Database Tool Executors ────────────────────────────────────────
+
+export async function toolSearchUsers(args: {
+  query?: string;
+  fayda_status?: string;
+  limit?: number;
+}) {
+  const limit = Math.min(20, Math.max(1, Number(args.limit || 10)));
+  const rawQ = String(args.query || '').trim();
+  const clean = sanitizeFilterToken(rawQ);
+
+  let uQuery = supabaseAdmin
+    .from('users')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (args.fayda_status && ['verified', 'pending', 'unverified'].includes(args.fayda_status)) {
+    uQuery = uQuery.eq('fayda_status', args.fayda_status);
+  }
+
+  let matchedProfiles: any[] = [];
+  if (clean) {
+    const digits = clean.replace(/[\s-]/g, '');
+    const userOr: string[] = [
+      `first_name.ilike.%${clean}%`,
+      `last_name.ilike.%${clean}%`,
+      `username.ilike.%${clean}%`,
+    ];
+    if (digits.length >= 3) {
+      userOr.push(`fayda_id_number.ilike.%${digits}%`);
+    }
+    if (/^\d{1,15}$/.test(digits)) {
+      userOr.push(`telegram_id.eq.${Number(digits)}`);
+    }
+    uQuery = uQuery.or(userOr.join(','));
+
+    const profOr: string[] = [
+      `full_name.ilike.%${clean}%`,
+      `telegram_username.ilike.%${clean}%`,
+      `display_code.ilike.%${clean}%`,
+      `phone_number.ilike.%${clean}%`,
+    ];
+    if (/^\d{1,15}$/.test(digits)) {
+      profOr.push(`telegram_id.eq.${Number(digits)}`);
+    }
+    const { data: profs } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .or(profOr.join(','))
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    matchedProfiles = profs || [];
+  }
+
+  const { data: users } = await uQuery;
+  const tgIds = new Set<number>([
+    ...(users || []).map((u: any) => Number(u.telegram_id)).filter(Boolean),
+    ...matchedProfiles.map((p: any) => Number(p.telegram_id)).filter(Boolean),
+  ]);
+
+  let allUsers = users || [];
+  let allProfiles = matchedProfiles;
+
+  if (tgIds.size > 0 && tgIds.size <= 25) {
+    const idArr = Array.from(tgIds);
+    const [extraUsers, extraProfs] = await Promise.all([
+      allUsers.length === 0
+        ? supabaseAdmin.from('users').select('*').in('telegram_id', idArr)
+        : Promise.resolve({ data: null }),
+      allProfiles.length === 0
+        ? supabaseAdmin.from('profiles').select('*').in('telegram_id', idArr)
+        : Promise.resolve({ data: null }),
+    ]);
+    if (extraUsers.data) allUsers = extraUsers.data;
+    if (extraProfs.data) allProfiles = extraProfs.data;
+  }
+
+  return {
+    usersCount: allUsers.length,
+    profilesCount: allProfiles.length,
+    users: allUsers.map(compactUser),
+    profiles: allProfiles.map(compactProfile),
+  };
+}
+
+export async function toolGetPostByCode(args: { code_or_query: string }) {
+  const raw = String(args.code_or_query || '').trim();
+  const clean = sanitizeFilterToken(raw);
+  const numericOnly = /^\d+$/.test(clean) ? Number(clean) : null;
+
+  const profileFilters = [`display_code.ilike.%${clean}%`, `roommate_traits.ilike.%${clean}%`];
+  if (numericOnly) profileFilters.push(`channel_message_id.eq.${numericOnly}`);
+
+  const [profRes, draftRes, rmRes, spaceRes, spaceDraftRes] = await Promise.all([
+    supabaseAdmin.from('profiles').select('*').or(profileFilters.join(',')).limit(10),
+    supabaseAdmin
+      .from('pending_roommate_drafts')
+      .select('*')
+      .or(`id.ilike.%${clean}%,user_name.ilike.%${clean}%,username.ilike.%${clean}%,lifestyle_bio.ilike.%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10),
+    supabaseAdmin
+      .from('roommate_profiles')
+      .select('*')
+      .or(
+        numericOnly
+          ? `channel_message_id.eq.${numericOnly},lifestyle_bio.ilike.%${clean}%`
+          : `lifestyle_bio.ilike.%${clean}%`
+      )
+      .order('created_at', { ascending: false })
+      .limit(10),
+    supabaseAdmin
+      .from('spaces')
+      .select('id, title, description, neighborhood, price_per_month, unlock_fee, status, channel_message_id, contact_name, contact_phone, created_at')
+      .or(
+        numericOnly
+          ? `channel_message_id.eq.${numericOnly},title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`
+          : `title.ilike.%${clean}%,neighborhood.ilike.%${clean}%,description.ilike.%${clean}%`
+      )
+      .order('created_at', { ascending: false })
+      .limit(10),
+    supabaseAdmin
+      .from('pending_space_drafts')
+      .select('id, homeowner_telegram_id, homeowner_name, homeowner_username, title, neighborhood, price_per_month, status, channel_message_id, created_at')
+      .or(`id.ilike.%${clean}%,title.ilike.%${clean}%,neighborhood.ilike.%${clean}%`)
+      .order('created_at', { ascending: false })
+      .limit(10),
+  ]);
+
+  return {
+    profiles: (profRes.data || []).map(compactProfile),
+    historical_or_pending_roommate_posts: (draftRes.data || []).map(compactDraft),
+    legacy_roommate_profiles: rmRes.data || [],
+    spaces: spaceRes.data || [],
+    space_drafts: spaceDraftRes.data || [],
+  };
+}
+
+export async function toolListRecentPosts(args: {
+  telegram_id?: number;
+  status?: string;
+  subcity?: string;
+  limit?: number;
+}) {
+  const limit = Math.min(25, Math.max(1, Number(args.limit || 12)));
+  let draftQ = supabaseAdmin
+    .from('pending_roommate_drafts')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(limit);
+  let profQ = supabaseAdmin
+    .from('profiles')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  let spaceQ = supabaseAdmin
+    .from('spaces')
+    .select('id, title, neighborhood, price_per_month, status, channel_message_id, contact_name, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (args.telegram_id) {
+    draftQ = draftQ.eq('user_telegram_id', Number(args.telegram_id));
+    profQ = profQ.eq('telegram_id', Number(args.telegram_id));
+  }
+  if (args.status) {
+    const st = sanitizeFilterToken(args.status).toLowerCase();
+    draftQ = draftQ.eq('status', st);
+    profQ = profQ.eq('status', st);
+    spaceQ = spaceQ.eq('status', st);
+  }
+  if (args.subcity) {
+    const sub = sanitizeFilterToken(args.subcity);
+    spaceQ = spaceQ.ilike('neighborhood', `%${sub}%`);
+  }
+
+  const [draftRes, profRes, spaceRes] = await Promise.all([draftQ, profQ, spaceQ]);
+  let drafts = (draftRes.data || []).map(compactDraft);
+  let profiles = (profRes.data || []).map(compactProfile);
+
+  if (args.subcity) {
+    const subLower = args.subcity.toLowerCase();
+    drafts = drafts.filter((d: any) =>
+      Array.isArray(d.preferred_subcity) && d.preferred_subcity.some((s: string) => s.toLowerCase().includes(subLower))
+    );
+    profiles = profiles.filter((p: any) =>
+      Array.isArray(p.locations) && p.locations.some((s: string) => s.toLowerCase().includes(subLower))
+    );
+  }
+
+  return {
+    roommate_and_space_draft_posts: drafts,
+    active_profiles: profiles,
+    spaces: spaceRes.data || [],
+  };
+}
+
+export async function toolGetUserTimeline(args: { identifier: string }) {
+  const clean = sanitizeFilterToken(String(args.identifier || ''));
+  if (!clean) return { error: 'identifier is required' };
+
+  let tgId: number | null = /^\d{5,15}$/.test(clean) ? Number(clean) : null;
+  let profileRow: any = null;
+
+  if (!tgId) {
+    const { data: pByCode } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .or(`display_code.ilike.${clean},telegram_username.ilike.${clean},full_name.ilike.%${clean}%`)
+      .limit(1)
+      .maybeSingle();
+    if (pByCode) {
+      profileRow = pByCode;
+      tgId = Number(pByCode.telegram_id);
+    } else {
+      const { data: uByName } = await supabaseAdmin
+        .from('users')
+        .select('telegram_id')
+        .or(`username.ilike.${clean},first_name.ilike.%${clean}%,last_name.ilike.%${clean}%`)
+        .limit(1)
+        .maybeSingle();
+      if (uByName) tgId = Number(uByName.telegram_id);
+    }
+  }
+
+  if (!tgId) {
+    // Check historical pending_roommate_drafts by code in case profiles moved to a newer code
+    const { data: dHist } = await supabaseAdmin
+      .from('pending_roommate_drafts')
+      .select('user_telegram_id')
+      .ilike('id', clean)
+      .maybeSingle();
+    if (dHist?.user_telegram_id) tgId = Number(dHist.user_telegram_id);
+  }
+
+  if (!tgId) {
+    return { found: false, message: `No user or post found matching "${clean}".` };
+  }
+
+  const [userRes, profRes, draftsRes, rmRes, spaceDraftsRes, ordersRes] = await Promise.all([
+    supabaseAdmin.from('users').select('*').eq('telegram_id', tgId).maybeSingle(),
+    profileRow ? Promise.resolve({ data: profileRow }) : supabaseAdmin.from('profiles').select('*').eq('telegram_id', tgId).maybeSingle(),
+    supabaseAdmin.from('pending_roommate_drafts').select('*').eq('user_telegram_id', tgId).order('created_at', { ascending: false }).limit(25),
+    supabaseAdmin.from('roommate_profiles').select('*').eq('user_telegram_id', tgId).order('created_at', { ascending: false }).limit(15),
+    supabaseAdmin.from('pending_space_drafts').select('id, title, neighborhood, price_per_month, status, channel_message_id, created_at').eq('homeowner_telegram_id', tgId).order('created_at', { ascending: false }).limit(15),
+    supabaseAdmin.from('orders').select('id, amount, payment_status, transaction_reference, order_type, target_id, verified_at, created_at').or(`buyer_telegram_id.eq.${tgId},renter_telegram_id.eq.${tgId}`).order('created_at', { ascending: false }).limit(20),
+  ]);
+
+  let matches: any[] = [];
+  if (profRes.data?.id) {
+    const pid = profRes.data.id;
+    const { data: mRows } = await supabaseAdmin
+      .from('matches')
+      .select('id, status, payment_status, requester_id, target_id, created_at, completed_at, requester:requester_id(telegram_id, display_code, full_name), target:target_id(telegram_id, display_code, full_name)')
+      .or(`requester_id.eq.${pid},target_id.eq.${pid}`)
+      .order('created_at', { ascending: false })
+      .limit(25);
+    matches = mRows || [];
+  }
+
+  return {
+    found: true,
+    telegram_id: tgId,
+    user: compactUser(userRes.data),
+    current_profile: compactProfile(profRes.data),
+    previous_and_current_roommate_posts: (draftsRes.data || []).map(compactDraft),
+    legacy_roommate_profiles: rmRes.data || [],
+    space_drafts: spaceDraftsRes.data || [],
+    matches,
+    orders: ordersRes.data || [],
+  };
+}
+
+export async function toolGetMatches(args: { status?: string; code?: string; limit?: number }) {
+  const limit = Math.min(25, Math.max(1, Number(args.limit || 15)));
+  let q = supabaseAdmin
+    .from('matches')
+    .select('id, status, payment_status, requester_paid, target_paid, created_at, completed_at, requester:requester_id(telegram_id, display_code, full_name), target:target_id(telegram_id, display_code, full_name)')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (args.status) {
+    q = q.eq('status', sanitizeFilterToken(args.status));
+  }
+
+  const { data: rows } = await q;
+  let result = rows || [];
+  if (args.code) {
+    const c = sanitizeFilterToken(args.code).toUpperCase();
+    result = result.filter(
+      (r: any) =>
+        String(r.requester?.display_code || '').toUpperCase().includes(c) ||
+        String(r.target?.display_code || '').toUpperCase().includes(c)
+    );
+  }
+  return { count: result.length, matches: result };
+}
+
+export async function toolSearchOrders(args: {
+  telegram_id?: number;
+  transaction_reference?: string;
+  payment_status?: string;
+  limit?: number;
+}) {
+  const limit = Math.min(25, Math.max(1, Number(args.limit || 15)));
+  let q = supabaseAdmin
+    .from('orders')
+    .select('id, buyer_telegram_id, renter_telegram_id, order_type, target_id, amount, transaction_reference, payment_status, verified_at, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (args.telegram_id) {
+    const tid = Number(args.telegram_id);
+    q = q.or(`buyer_telegram_id.eq.${tid},renter_telegram_id.eq.${tid}`);
+  }
+  if (args.transaction_reference) {
+    q = q.ilike('transaction_reference', `%${sanitizeFilterToken(args.transaction_reference)}%`);
+  }
+  if (args.payment_status) {
+    q = q.eq('payment_status', sanitizeFilterToken(args.payment_status));
+  }
+
+  const { data: orders } = await q;
+  const completedRevenue = (orders || [])
+    .filter((o: any) => o.payment_status === 'completed')
+    .reduce((sum: number, o: any) => sum + Number(o.amount || 0), 0);
+
+  return { count: (orders || []).length, completed_revenue_sample_etb: completedRevenue, orders: orders || [] };
+}
+
+export async function toolGetPlatformStats() {
+  const [usersRes, verifiedUsersRes, profilesRes, draftsRes, pendingRes, spacesRes, matchesRes, ordersRes] =
+    await Promise.all([
+      supabaseAdmin.from('users').select('id', { count: 'exact', head: true }),
+      supabaseAdmin.from('users').select('id', { count: 'exact', head: true }).eq('fayda_status', 'verified'),
+      supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }),
+      supabaseAdmin.from('pending_roommate_drafts').select('id', { count: 'exact', head: true }),
+      supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }).eq('status', 'paused').eq('onboarding_step', 'pending_approval'),
+      supabaseAdmin.from('spaces').select('id, status'),
+      supabaseAdmin.from('matches').select('status'),
+      supabaseAdmin.from('orders').select('amount, payment_status'),
+    ]);
+
+  const matchCounts: Record<string, number> = {};
+  for (const m of matchesRes.data || []) {
+    const st = String((m as any).status || 'unknown');
+    matchCounts[st] = (matchCounts[st] || 0) + 1;
+  }
+
+  const completedOrders = (ordersRes.data || []).filter((o: any) => o.payment_status === 'completed');
+  const totalRevenueETB = completedOrders.reduce((acc: number, o: any) => acc + Number(o.amount || 0), 0);
+
+  return {
+    total_users: usersRes.count || 0,
+    fayda_verified_users: verifiedUsersRes.count || 0,
+    total_profiles: profilesRes.count || 0,
+    total_roommate_posts_in_history: draftsRes.count || 0,
+    pending_channel_approvals: pendingRes.count || 0,
+    total_spaces: (spacesRes.data || []).length,
+    published_spaces: (spacesRes.data || []).filter((s: any) => s.status === 'published').length,
+    matches_by_status: matchCounts,
+    completed_orders: completedOrders.length,
+    total_revenue_etb: totalRevenueETB,
+  };
+}
+
+const GROQ_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_users',
+      description: 'Search registered SpaceMatch users and profiles by name, @username, phone number, Telegram ID, display_code, Fayda FAN, or fayda_status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Name, @username, phone, Telegram ID, SPMARBR code, or Fayda digits' },
+          fayda_status: { type: 'string', enum: ['verified', 'pending', 'unverified'] },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_post_by_code',
+      description: 'Look up any current or previous channel post / draft / space by display code (e.g. SPMARBR6, SPMARWR1), channel message ID, or text keyword.',
+      parameters: {
+        type: 'object',
+        properties: {
+          code_or_query: { type: 'string', description: 'Post code like SPMARBR6, channel message ID, or keyword' },
+        },
+        required: ['code_or_query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_recent_posts',
+      description: 'List recent or historical roommate posts, profiles, and space listings filtered optionally by telegram_id, status, or subcity.',
+      parameters: {
+        type: 'object',
+        properties: {
+          telegram_id: { type: 'number' },
+          status: { type: 'string', description: 'e.g. approved, pending_approval, active, matched, published' },
+          subcity: { type: 'string', description: 'e.g. Bole, CMC, Kazanchis' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_user_timeline',
+      description: 'Fetch a complete history for a user (account info, active profile, ALL previous and current posts, match history, and payment orders) by Telegram ID, @username, name, or post code.',
+      parameters: {
+        type: 'object',
+        properties: {
+          identifier: { type: 'string', description: 'Telegram ID, @username, full name, or display code like SPMARBR6' },
+        },
+        required: ['identifier'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_matches',
+      description: 'Inspect match connection requests between users, optionally filtered by status or post code.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['pending_acceptance', 'pending_payment', 'completed', 'declined'] },
+          code: { type: 'string' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_orders',
+      description: 'Look up payment orders / 3-Month Pass transactions by buyer Telegram ID, transaction reference, or payment status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          telegram_id: { type: 'number' },
+          transaction_reference: { type: 'string' },
+          payment_status: { type: 'string', enum: ['pending', 'completed', 'failed'] },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_platform_stats',
+      description: 'Get live aggregate platform statistics (users, verified count, listings, pending approvals, matches by status, revenue).',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+];
+
+async function runToolCall(name: string, rawArgs: string): Promise<string> {
+  let args: any = {};
+  try {
+    args = rawArgs ? JSON.parse(rawArgs) : {};
+  } catch {}
+
+  let result: any;
+  switch (name) {
+    case 'search_users':
+      result = await toolSearchUsers(args);
+      break;
+    case 'get_post_by_code':
+      result = await toolGetPostByCode(args);
+      break;
+    case 'list_recent_posts':
+      result = await toolListRecentPosts(args);
+      break;
+    case 'get_user_timeline':
+      result = await toolGetUserTimeline(args);
+      break;
+    case 'get_matches':
+      result = await toolGetMatches(args);
+      break;
+    case 'search_orders':
+      result = await toolSearchOrders(args);
+      break;
+    case 'get_platform_stats':
+      result = await toolGetPlatformStats();
+      break;
+    default:
+      result = { error: `Unknown tool: ${name}` };
+  }
+  const serialized = JSON.stringify(result);
+  return serialized.length > 14000 ? `${serialized.slice(0, 14000)}... [truncated]` : serialized;
+}
+
+export async function askAdminAi(
+  question: string,
+  history: AdminAiMessage[] = []
+): Promise<AdminAiResult> {
+  const apiKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error(
+      'GROQ_API_KEY is not configured. Get a free key (no credit card) at https://console.groq.com and add GROQ_API_KEY to .env.local and Vercel Environment Variables.'
+    );
+  }
+
+  const systemPrompt = [
+    'You are SpaceMatch Addis Admin AI Copilot, a read-only database analyst for verified SpaceMatch administrators.',
+    'Always use the provided database tools to look up real users, previous/current posts, matches, payments, and statistics before answering.',
+    'Never invent user data, post codes, phone numbers, or counts. If a lookup returns no matching rows, state that clearly.',
+    'Note that your access is strictly read-only; you cannot modify or delete database records directly.',
+    'Present answers clearly with concise bullet points, exact display codes (#SPMARBR...), timestamps, statuses, and key user/post details.',
+  ].join(' ');
+
+  const messages: any[] = [
+    { role: 'system', content: systemPrompt },
+    ...history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+    { role: 'user', content: question.trim() },
+  ];
+
+  const toolsUsed = new Set<string>();
+  let activeModel = PRIMARY_GROQ_MODEL;
+
+  for (let step = 0; step < 5; step++) {
+    let res = await fetch(GROQ_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: activeModel,
+        messages,
+        tools: GROQ_TOOLS,
+        tool_choice: 'auto',
+        temperature: 0.15,
+        max_tokens: 1024,
+      }),
+    });
+
+    if ((res.status === 429 || res.status === 404) && activeModel !== FALLBACK_GROQ_MODEL) {
+      activeModel = FALLBACK_GROQ_MODEL;
+      res = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: activeModel,
+          messages,
+          tools: GROQ_TOOLS,
+          tool_choice: 'auto',
+          temperature: 0.15,
+          max_tokens: 1024,
+        }),
+      });
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Groq API error (${res.status}): ${errText.slice(0, 240)}`);
+    }
+
+    const data: any = await res.json();
+    const msg = data?.choices?.[0]?.message;
+    if (!msg) {
+      throw new Error('Empty response returned by Groq API.');
+    }
+
+    const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    if (toolCalls.length === 0) {
+      const answer = String(msg.content || '').trim() || 'No response generated.';
+      return { answer, model: activeModel, toolsUsed: Array.from(toolsUsed) };
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: msg.content || '',
+      tool_calls: toolCalls,
+    });
+
+    const toolResults = await Promise.all(
+      toolCalls.map(async (tc: any) => {
+        const fnName = String(tc?.function?.name || '');
+        const fnArgs = String(tc?.function?.arguments || '{}');
+        if (fnName) toolsUsed.add(fnName);
+        const content = await runToolCall(fnName, fnArgs);
+        return {
+          role: 'tool',
+          tool_call_id: tc.id,
+          name: fnName,
+          content,
+        };
+      })
+    );
+    messages.push(...toolResults);
+  }
+
+  return {
+    answer: 'Reached maximum tool-lookup steps before finalizing. Please try narrowing your question.',
+    model: activeModel,
+    toolsUsed: Array.from(toolsUsed),
+  };
+}
+
+export function formatAdminAiTelegramHtml(res: AdminAiResult): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeAnswer = esc(res.answer).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const toolsFooter =
+    res.toolsUsed.length > 0
+      ? `\n\n<i>Queried: ${esc(res.toolsUsed.join(', '))} · ${esc(res.model)}</i>`
+      : `\n\n<i>Model: ${esc(res.model)}</i>`;
+  const combined = `<b>SpaceMatch Admin AI</b>\n\n${safeAnswer}${toolsFooter}`;
+  return combined.length > 4000 ? `${combined.slice(0, 3960)}...` : combined;
+}

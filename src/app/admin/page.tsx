@@ -55,7 +55,7 @@ export default function AdminPage() {
  const [spaces, setSpaces] = useState<Space[]>([]);
  const [ordersList, setOrdersList] = useState<any[]>([]);
  const [loading, setLoading] = useState(true);
- const [activeTab, setActiveTab] = useState<'channel' | 'custom' | 'orders' | 'users' | 'register_roommate'>('channel');
+ const [activeTab, setActiveTab] = useState<'channel' | 'custom' | 'orders' | 'users' | 'register_roommate' | 'ai'>('channel');
  const [actionStatus, setActionStatus] = useState<string | null>(null);
  const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
  const [passcode, setPasscode] = useState('');
@@ -100,6 +100,50 @@ export default function AdminPage() {
   const [registeredRoommates, setRegisteredRoommates] = useState<any[]>([]);
   const [loadingRoommates, setLoadingRoommates] = useState(false);
   const [roommateSearch, setRoommateSearch] = useState('');
+
+  // ── Admin AI Copilot (Groq Read-Only DB Analyst) ──
+  const [aiMessages, setAiMessages] = useState<{ role: 'user' | 'assistant'; content: string; meta?: string }[]>([]);
+  const [aiInput, setAiInput] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+
+  const sendAiMessage = async (promptText?: string) => {
+    const query = (promptText ?? aiInput).trim();
+    if (!query || aiLoading) return;
+    const nextHistory = aiMessages.map((m) => ({ role: m.role, content: m.content }));
+    setAiMessages((prev) => [...prev, { role: 'user', content: query }]);
+    if (!promptText) setAiInput('');
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/admin/ai', {
+        method: 'POST',
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ message: query, history: nextHistory }),
+      });
+      const data = await res.json();
+      if (data.success && data.answer) {
+        const metaParts = [
+          data.model ? `Model: ${data.model}` : null,
+          Array.isArray(data.toolsUsed) && data.toolsUsed.length > 0 ? `DB Tools: ${data.toolsUsed.join(', ')}` : null,
+        ].filter(Boolean);
+        setAiMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: data.answer, meta: metaParts.join(' · ') },
+        ]);
+      } else {
+        setAiMessages((prev) => [
+          ...prev,
+          { role: 'assistant', content: `Error: ${data.error || 'Unable to process query.'}` },
+        ]);
+      }
+    } catch (err: any) {
+      setAiMessages((prev) => [
+        ...prev,
+        { role: 'assistant', content: `Network error: ${err?.message || 'Request failed.'}` },
+      ]);
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   const ADDIS_SUBCITIES = [
     'Bole', 'Mexico', 'Kazanchis', 'CMC', 'Sarbet', 'Piassa',
@@ -611,6 +655,16 @@ export default function AdminPage() {
  }`}
  >
  Fayda & Users Directory
+ </button>
+ <button
+ onClick={() => setActiveTab('ai')}
+ className={`pb-3 border-b-2 transition ${
+ activeTab === 'ai'
+ ? 'border-emerald-500 text-emerald-400 font-semibold'
+ : 'border-transparent text-slate-400 hover:text-slate-200'
+ }`}
+ >
+ AI Copilot (Groq)
  </button>
  </div>
 
@@ -1153,6 +1207,102 @@ export default function AdminPage() {
  </div>
  )}
  </div>
+ </div>
+ )}
+
+ {/* TAB 6: ADMIN AI COPILOT (GROQ READ-ONLY DB ASSISTANT) */}
+ {activeTab === 'ai' && (
+ <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+ <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+ <div>
+ <h2 className="text-base font-semibold text-slate-100">Admin AI Database Copilot (Groq Free Tier)</h2>
+ <p className="text-xs text-slate-400 mt-0.5">
+ Ask anything about any user, previous channel post, match history, payment order, or platform metrics (strictly read-only).
+ </p>
+ </div>
+ {aiMessages.length > 0 && (
+ <button
+ type="button"
+ onClick={() => setAiMessages([])}
+ className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 self-start sm:self-auto"
+ >
+ Clear Chat
+ </button>
+ )}
+ </div>
+
+ <div className="flex flex-wrap gap-2">
+ {[
+ 'Show full timeline for #SPMARBR6 and all its previous posts',
+ 'List all pending approval posts',
+ 'Summarize platform stats and completed revenue',
+ 'Show recent declined matches',
+ ].map((sample) => (
+ <button
+ key={sample}
+ type="button"
+ onClick={() => sendAiMessage(sample)}
+ disabled={aiLoading}
+ className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition disabled:opacity-50"
+ >
+ {sample}
+ </button>
+ ))}
+ </div>
+
+ <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 h-[380px] overflow-y-auto space-y-3">
+ {aiMessages.length === 0 ? (
+ <div className="h-full flex items-center justify-center text-xs text-slate-500 text-center px-4">
+ Ask a question below — e.g. &quot;Tell me everything about user @WWEHID and all his previous posts&quot; or &quot;Check matches for #SPMARBR89&quot;.
+ </div>
+ ) : (
+ aiMessages.map((m, idx) => (
+ <div
+ key={idx}
+ className={`p-3 rounded-xl text-xs whitespace-pre-wrap leading-relaxed ${
+ m.role === 'user'
+ ? 'bg-emerald-950/60 border border-emerald-800/50 text-emerald-100 ml-8'
+ : 'bg-slate-900 border border-slate-800 text-slate-200 mr-8'
+ }`}
+ >
+ <p className="text-[10px] font-bold uppercase tracking-wider mb-1 text-slate-400">
+ {m.role === 'user' ? 'Admin' : 'AI Copilot'}
+ </p>
+ <div>{m.content}</div>
+ {m.meta && <p className="text-[10px] text-slate-500 mt-2">{m.meta}</p>}
+ </div>
+ ))
+ )}
+ {aiLoading && (
+ <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400 mr-8">
+ Querying database & thinking via Groq...
+ </div>
+ )}
+ </div>
+
+ <form
+ onSubmit={(e) => {
+ e.preventDefault();
+ sendAiMessage();
+ }}
+ className="flex gap-2"
+ >
+ <input
+ type="text"
+ value={aiInput}
+ onChange={(e) => setAiInput(e.target.value)}
+ placeholder="Ask anything about a user, previous post, match, or order..."
+ className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+ disabled={aiLoading}
+ />
+ <button
+ type="submit"
+ disabled={aiLoading || !aiInput.trim()}
+ className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold transition"
+ >
+ {aiLoading ? 'Asking...' : 'Ask AI'}
+ </button>
+ </form>
  </div>
  )}
  </div>

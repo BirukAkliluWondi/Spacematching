@@ -39,6 +39,7 @@ import {
  recordRedeemedReceiptHash,
 } from '@/lib/bot-session-store';
 import { signAdminToken } from '@/lib/admin-auth';
+import { askAdminAi, formatAdminAiTelegramHtml } from '@/lib/admin-ai';
 import {
   ResilientMemoryCache,
   matchmakerPoolCache,
@@ -9553,11 +9554,34 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  [{ text: 'Connected Channels & Settings ', callback_data: 'admin_list_channels' }],
  [{ text: 'Open Posts & Close / ክፍት ፖስት', callback_data: 'admin_list_active_posts' }],
  [{ text: 'Post Custom Announcement', callback_data: 'admin_custom_prompt' }],
+ [{ text: 'AI DB Copilot (/ai) >', callback_data: 'admin_ai_prompt' }],
  [{ text: 'Exit Admin Menu', callback_data: 'admin_cancel' }],
  ];
 
  const menuText = `<b>SpaceMatch Admin Panel / የአድሚን ፓነል</b>\nManage pending reviews, open listings, and channel posts / ክፍት ማስታወቂያዎችንና ግምገማዎችን ያስተዳድሩ:`;
  await sendOrEditCard(chatId, menuText, adminKeyboard, msgId);
+ return NextResponse.json({ ok: true });
+ }
+
+ // Admin: Interactive Groq AI Prompt
+ if (callbackData === 'admin_ai_prompt') {
+ const adminIds = await getAdminIds();
+ if (!adminIds.includes(chatId)) {
+ await tgSend(chatId, `<b>Access Denied / ፈቃድ የለም።</b>`);
+ return NextResponse.json({ ok: true });
+ }
+ await saveSession({
+ telegram_id: chatId,
+ step: 'admin_ai_chat',
+ draft_data: { ...(getSession(chatId).draft_data || {}), admin_ai_history: [] },
+ updated_at: new Date().toISOString(),
+ }, true);
+ await sendOrEditCard(
+ chatId,
+ `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about any user, previous post (e.g. <code>#SPMARBR6</code>), match status, payment order, or live stats.</blockquote>`,
+ [[{ text: 'Exit AI Chat', callback_data: 'admin_menu' }]],
+ msgId
+ );
  return NextResponse.json({ ok: true });
  }
 
@@ -11077,10 +11101,65 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  [{ text: 'Add Admin by Username >', callback_data: 'admin_add_prompt' }],
  [{ text: 'View Administrators', callback_data: 'admin_list_team' }],
  [{ text: 'Open Posts & Close / ክፍት ፖስት', callback_data: 'admin_list_active_posts' }],
+ [{ text: 'AI DB Copilot (/ai) >', callback_data: 'admin_ai_prompt' }],
  [{ text: 'Exit Admin Menu', callback_data: 'admin_cancel' }],
  ],
  },
  });
+ return NextResponse.json({ ok: true });
+ }
+
+ // ── Admin: Groq AI Read-Only Database Assistant (/ai) ──
+ if (text === '/ai' || text.startsWith('/ai ')) {
+ const adminIds = await getAdminIds();
+ if (!adminIds.includes(chatId)) {
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: `<b>Access Denied / ፈቃድ የለም</b>\n\nAdmin AI is restricted to SpaceMatch administrators.`,
+ parse_mode: 'HTML',
+ });
+ return NextResponse.json({ ok: true });
+ }
+
+ const aiQuery = text.replace(/^\/ai\s*/i, '').trim();
+ if (!aiQuery) {
+ await saveSession({
+ telegram_id: chatId,
+ step: 'admin_ai_chat',
+ draft_data: { ...(getSession(chatId).draft_data || {}), admin_ai_history: [] },
+ updated_at: new Date().toISOString(),
+ }, true);
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about users, previous posts (e.g. <code>#SPMARBR6</code>), matches, payments, or stats.</blockquote>`,
+ parse_mode: 'HTML',
+ reply_markup: {
+ inline_keyboard: [[{ text: 'Exit AI Chat', callback_data: 'nav_start' }]],
+ },
+ });
+ return NextResponse.json({ ok: true });
+ }
+
+ try {
+ const aiRes = await askAdminAi(aiQuery);
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: formatAdminAiTelegramHtml(aiRes),
+ parse_mode: 'HTML',
+ reply_markup: {
+ inline_keyboard: [
+ [{ text: 'Continue AI Chat', callback_data: 'admin_ai_prompt' }],
+ [{ text: 'Main Menu', callback_data: 'nav_start' }],
+ ],
+ },
+ });
+ } catch (err: any) {
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: `<b>Admin AI Error</b>\n\n<blockquote>${escapeHtml(err?.message || 'Failed to query Groq AI.')}</blockquote>`,
+ parse_mode: 'HTML',
+ });
+ }
  return NextResponse.json({ ok: true });
  }
 
@@ -12397,6 +12476,58 @@ All administrators of this channel can now use bot admin features, and approved 
  roommate_traits: bioText,
  };
  await sendAdminPostHouseRulesStep(chatId, updatedDraft, activeMsgId);
+ return NextResponse.json({ ok: true });
+ }
+
+ // Admin Interactive AI Copilot Text Chat
+ if (session.step === 'admin_ai_chat') {
+ const adminIds = await getAdminIds();
+ if (!adminIds.includes(chatId)) {
+ await clearSession(chatId);
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: `<b>Access Denied / ፈቃድ የለም</b>`,
+ parse_mode: 'HTML',
+ });
+ return NextResponse.json({ ok: true });
+ }
+ const question = text.trim();
+ if (!question) return NextResponse.json({ ok: true });
+
+ const prevHistory = Array.isArray(session.draft_data?.admin_ai_history)
+ ? session.draft_data.admin_ai_history
+ : [];
+ try {
+ const aiRes = await askAdminAi(question, prevHistory);
+ const nextHistory = [
+ ...prevHistory,
+ { role: 'user', content: question },
+ { role: 'assistant', content: aiRes.answer },
+ ].slice(-8);
+ await saveSession({
+ telegram_id: chatId,
+ step: 'admin_ai_chat',
+ draft_data: { ...(session.draft_data || {}), admin_ai_history: nextHistory },
+ updated_at: new Date().toISOString(),
+ }, true);
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: formatAdminAiTelegramHtml(aiRes),
+ parse_mode: 'HTML',
+ reply_markup: {
+ inline_keyboard: [[{ text: 'Exit AI Chat', callback_data: 'admin_menu' }]],
+ },
+ });
+ } catch (err: any) {
+ await sendTelegram('sendMessage', {
+ chat_id: chatId,
+ text: `<b>Admin AI Error</b>\n\n<blockquote>${escapeHtml(err?.message || 'Failed to query Groq AI.')}</blockquote>`,
+ parse_mode: 'HTML',
+ reply_markup: {
+ inline_keyboard: [[{ text: 'Exit AI Chat', callback_data: 'admin_menu' }]],
+ },
+ });
+ }
  return NextResponse.json({ ok: true });
  }
 
