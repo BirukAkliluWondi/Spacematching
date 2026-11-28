@@ -658,6 +658,7 @@ export async function POST(request: Request) {
  primaryChannel: string;
  channelClosed: boolean;
  channelMsgId?: number;
+ wasAlreadyClosed: boolean;
  }> => {
  const { chatId, listingKey, allowAdminOverride = false } = params;
  const primaryChannel = String(await getPrimaryChannel());
@@ -678,17 +679,17 @@ export async function POST(request: Request) {
 
  try {
  const pQ = isUuidKey
- ? supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id').eq('id', listingKey).maybeSingle()
- : supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id').ilike('display_code', displayCode).maybeSingle();
+ ? supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id, status').eq('id', listingKey).maybeSingle()
+ : supabaseAdmin.from('profiles').select('id, telegram_id, display_code, channel_message_id, status').ilike('display_code', displayCode).maybeSingle();
  const { data: p } = await pQ;
  if (p) matchedProfile = p;
  } catch {}
 
  try {
  const rmQ = isUuidKey
- ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id').eq('id', listingKey).maybeSingle()
+ ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id, status').eq('id', listingKey).maybeSingle()
  : matchedProfile?.telegram_id
- ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id').eq('user_telegram_id', Number(matchedProfile.telegram_id)).order('created_at', { ascending: false }).limit(1).maybeSingle()
+ ? supabaseAdmin.from('roommate_profiles').select('id, user_telegram_id, channel_message_id, status').eq('user_telegram_id', Number(matchedProfile.telegram_id)).order('created_at', { ascending: false }).limit(1).maybeSingle()
  : null;
  if (rmQ) {
  const { data: rm } = await rmQ;
@@ -708,8 +709,14 @@ export async function POST(request: Request) {
  displayCode,
  primaryChannel,
  channelClosed: false,
+ wasAlreadyClosed: false,
  };
  }
+
+ const wasAlreadyClosed =
+ ['matched', 'closed', 'archived', 'rejected', 'rented'].includes(String(matchedProfile?.status || '').toLowerCase()) ||
+ ['archived', 'matched', 'closed'].includes(String(matchedRm?.status || '').toLowerCase()) ||
+ ['archived', 'matched', 'closed'].includes(String(draftMeta?.status || '').toLowerCase());
 
  if (matchedProfile?.display_code) displayCode = matchedProfile.display_code;
  if (matchedRm?.display_code && displayCode === 'Listing') displayCode = matchedRm.display_code;
@@ -785,6 +792,7 @@ export async function POST(request: Request) {
  primaryChannel,
  channelClosed,
  channelMsgId,
+ wasAlreadyClosed,
  };
  };
 
@@ -9504,7 +9512,46 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  return NextResponse.json({ ok: true });
  }
 
- const { displayCode, primaryChannel, channelClosed } = closeResult;
+ const { displayCode, primaryChannel, channelClosed, wasAlreadyClosed } = closeResult;
+
+ if (isConfirmClose && !wasAlreadyClosed) {
+ const cleanCode = String(displayCode || 'Listing').toUpperCase().replace(/^#/, '');
+ const codeTag = `#${escapeHtml(cleanCode)}`;
+ const matchCelebrationText = [
+ `✨ <b>MATCH CONFIRMED / ግንኙነት ተሳክቷል!</b> ✨`,
+ ``,
+ `🎉 <b>${codeTag}</b> are successfully matched on <b>SpaceMatch Addis</b>!`,
+ ``,
+ `<blockquote>🏠 <b>${codeTag}</b> በስፔስማች አዲስ (SpaceMatch Addis) ላይ የቤት አጋራቸውን በተሳካ ሁኔታ አግኝተዋል!</blockquote>`,
+ ``,
+ `━━━━━━━━━━━━━━━━━━━━━━`,
+ `🔎 Looking for a verified roommate or shared space in Addis Ababa?`,
+ `የተረጋገጠ የቤት አጋር ወይም ክፍል ይፈልጋሉ? ከታች ያሉትን ቁልፎች ይጠቀሙ 👇`,
+ ].join('\n');
+
+ const celebrationMarkup = {
+ inline_keyboard: [
+ [{ text: 'Search for a Roommate / የቤት አጋር ፈልግ >', url: `https://t.me/${botUsername}?start=search_roommate` }],
+ [{ text: 'Post Profile / መረጃዬን ልለጥፍ >', url: `https://t.me/${botUsername}?start=post_profile` }],
+ ],
+ };
+
+ try {
+ const activeChannels = await getAllActiveChannels();
+ const targetChannels = Array.from(new Set(activeChannels.length > 0 ? activeChannels.map(String) : [primaryChannel]));
+ for (const chId of targetChannels) {
+ await sendTelegram('sendMessage', {
+ chat_id: chId,
+ text: matchCelebrationText,
+ parse_mode: 'HTML',
+ reply_markup: celebrationMarkup,
+ });
+ }
+ } catch (announceErr) {
+ console.warn('[confirm_close_post] Failed to post match celebration to channel:', announceErr);
+ }
+ }
+
  const actionTitle = isDelete ? 'Listing Removed / ማስታወቂያው ተሰርዟል' : 'Listing Marked as Closed / ማስታወቂያው ተዘግቷል';
  const channelDetail = channelClosed
  ? `Post <b>#${escapeHtml(displayCode)}</b> is now marked <b>CLOSED</b> on ${escapeHtml(primaryChannel)}. Future connect attempts will show <b>Already Matched</b>.\n\nማስታወቂያ <b>#${escapeHtml(displayCode)}</b> በቻናሉ ላይ ተዘግቷል፤ ማንም ሰው ቢጫን <b>ቀድሞውኑ ተዛምዷል</b> የሚል መልዕክት ያያል።`
