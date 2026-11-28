@@ -47,8 +47,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       answer: result.answer,
-      model: result.model,
-      toolsUsed: result.toolsUsed,
+      sources: result.sources,
     });
   } catch (err: any) {
     console.error('[admin/ai] POST error:', err);

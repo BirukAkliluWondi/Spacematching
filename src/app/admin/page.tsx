@@ -121,13 +121,11 @@ export default function AdminPage() {
       });
       const data = await res.json();
       if (data.success && data.answer) {
-        const metaParts = [
-          data.model ? `Model: ${data.model}` : null,
-          Array.isArray(data.toolsUsed) && data.toolsUsed.length > 0 ? `DB Tools: ${data.toolsUsed.join(', ')}` : null,
-        ].filter(Boolean);
+        const sourcesList = Array.isArray(data.sources) ? data.sources.filter(Boolean) : [];
+        const metaText = sourcesList.length > 0 ? `Sources: ${sourcesList.join(', ')}` : undefined;
         setAiMessages((prev) => [
           ...prev,
-          { role: 'assistant', content: data.answer, meta: metaParts.join(' · ') },
+          { role: 'assistant', content: data.answer, meta: metaText },
         ]);
       } else {
         setAiMessages((prev) => [
@@ -664,7 +662,7 @@ export default function AdminPage() {
  : 'border-transparent text-slate-400 hover:text-slate-200'
  }`}
  >
- AI Copilot (Groq)
+ AI Copilot
  </button>
  </div>
 
@@ -1215,7 +1213,7 @@ export default function AdminPage() {
  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
  <div>
- <h2 className="text-base font-semibold text-slate-100">Admin AI Database Copilot (Groq Free Tier)</h2>
+ <h2 className="text-base font-semibold text-slate-100">Admin AI Database Copilot</h2>
  <p className="text-xs text-slate-400 mt-0.5">
  Ask anything about any user, previous channel post, match history, payment order, or platform metrics (strictly read-only).
  </p>
@@ -1275,7 +1273,7 @@ export default function AdminPage() {
  )}
  {aiLoading && (
  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400 mr-8">
- Querying database & thinking via Groq...
+ Looking up SpaceMatch records...
  </div>
  )}
  </div>
