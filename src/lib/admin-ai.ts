@@ -599,7 +599,7 @@ async function runToolCall(name: string, rawArgs: string): Promise<string> {
       result = { error: `Unknown tool: ${name}` };
   }
   const serialized = JSON.stringify(result);
-  return serialized.length > 14000 ? `${serialized.slice(0, 14000)}... [truncated]` : serialized;
+  return serialized.length > 6500 ? `${serialized.slice(0, 6500)}... [truncated]` : serialized;
 }
 
 export async function askAdminAi(
@@ -623,7 +623,7 @@ export async function askAdminAi(
 
   const messages: any[] = [
     { role: 'system', content: systemPrompt },
-    ...history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+    ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: question.trim() },
   ];
 
@@ -654,7 +654,10 @@ export async function askAdminAi(
     let activeModel = candidateModels[modelIdx] || PRIMARY_GROQ_MODEL;
     let res = await callGroq(activeModel);
 
-    while ((res.status === 429 || res.status === 404) && modelIdx + 1 < candidateModels.length) {
+    while (
+      (res.status === 429 || res.status === 404 || res.status === 413) &&
+      modelIdx + 1 < candidateModels.length
+    ) {
       modelIdx += 1;
       activeModel = candidateModels[modelIdx];
       res = await callGroq(activeModel);
