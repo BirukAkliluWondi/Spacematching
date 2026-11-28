@@ -1277,6 +1277,123 @@ export async function recordRedeemedReceiptHash(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Payment Verification Attempt Limiter (Max 2 failed attempts -> Admin handoff)
+// ---------------------------------------------------------------------------
+
+export const MAX_PAYMENT_VERIFY_FAILURES = 2;
+export const PAYMENT_SUPPORT_ADMIN_USERNAME =
+  (process.env.NEXT_PUBLIC_PAYMENT_ADMIN_USERNAME || 'spacematchaddissupport')
+    .trim()
+    .replace(/^@/, '') || 'spacematchaddissupport';
+
+function paymentVerifyAttemptSentinelId(telegramId: number): string {
+  return String(-(7000000000000 + Math.abs(Math.trunc(Number(telegramId) || 0))));
+}
+
+/**
+ * Reads persistent failed payment verification attempts for a Telegram user.
+ * Stored under a dedicated negative sentinel in bot_sessions so /start or clearSession cannot reset it.
+ */
+export async function getPaymentVerifyAttemptStatus(telegramId: number): Promise<{
+  failedAttempts: number;
+  maxAttempts: number;
+  locked: boolean;
+}> {
+  if (!telegramId || telegramId <= 0) {
+    return { failedAttempts: 0, maxAttempts: MAX_PAYMENT_VERIFY_FAILURES, locked: false };
+  }
+  const sentinelId = paymentVerifyAttemptSentinelId(telegramId);
+  try {
+    const { data, error } = await supabase
+      .from('bot_sessions')
+      .select('step, draft_data')
+      .eq('telegram_id', sentinelId)
+      .maybeSingle();
+
+    if (error || !data || data.step !== 'payment_verify_attempts') {
+      return { failedAttempts: 0, maxAttempts: MAX_PAYMENT_VERIFY_FAILURES, locked: false };
+    }
+    const count = Math.max(0, Number(data.draft_data?.failed_attempts || 0));
+    return {
+      failedAttempts: count,
+      maxAttempts: MAX_PAYMENT_VERIFY_FAILURES,
+      locked: count >= MAX_PAYMENT_VERIFY_FAILURES,
+    };
+  } catch (err) {
+    console.warn('[payment-attempts] lookup warning:', err);
+    return { failedAttempts: 0, maxAttempts: MAX_PAYMENT_VERIFY_FAILURES, locked: false };
+  }
+}
+
+/**
+ * Increments a user's persistent failed payment verification counter and returns lock state.
+ */
+export async function recordPaymentVerifyFailure(
+  telegramId: number,
+  reason?: string
+): Promise<{ failedAttempts: number; remaining: number; locked: boolean }> {
+  if (!telegramId || telegramId <= 0) {
+    return { failedAttempts: 1, remaining: MAX_PAYMENT_VERIFY_FAILURES - 1, locked: false };
+  }
+  const current = await getPaymentVerifyAttemptStatus(telegramId);
+  const nextCount = current.failedAttempts + 1;
+  const sentinelId = paymentVerifyAttemptSentinelId(telegramId);
+  const nowIso = new Date().toISOString();
+
+  try {
+    await supabase.from('bot_sessions').upsert(
+      {
+        telegram_id: sentinelId,
+        step: 'payment_verify_attempts',
+        draft_data: {
+          user_telegram_id: telegramId,
+          failed_attempts: nextCount,
+          last_failed_at: nowIso,
+          last_reason: (reason || '').slice(0, 200),
+        },
+        updated_at: nowIso,
+      },
+      { onConflict: 'telegram_id' }
+    );
+  } catch (err) {
+    console.warn('[payment-attempts] failed to persist attempt count:', err);
+  }
+
+  return {
+    failedAttempts: nextCount,
+    remaining: Math.max(0, MAX_PAYMENT_VERIFY_FAILURES - nextCount),
+    locked: nextCount >= MAX_PAYMENT_VERIFY_FAILURES,
+  };
+}
+
+/**
+ * Resets a user's failed payment verification counter (called after successful verification).
+ */
+export async function resetPaymentVerifyAttempts(telegramId: number): Promise<void> {
+  if (!telegramId || telegramId <= 0) return;
+  const sentinelId = paymentVerifyAttemptSentinelId(telegramId);
+  try {
+    await supabase
+      .from('bot_sessions')
+      .upsert(
+        {
+          telegram_id: sentinelId,
+          step: 'payment_verify_attempts',
+          draft_data: {
+            user_telegram_id: telegramId,
+            failed_attempts: 0,
+            reset_at: new Date().toISOString(),
+          },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'telegram_id' }
+      );
+  } catch (err) {
+    console.warn('[payment-attempts] failed to reset attempt count:', err);
+  }
+}
+
 
 
 

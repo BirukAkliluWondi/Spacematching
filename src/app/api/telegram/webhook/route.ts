@@ -37,6 +37,11 @@ import {
  findRedeemedOrderByCanonicalRef,
  isReceiptHashRedeemed,
  recordRedeemedReceiptHash,
+ getPaymentVerifyAttemptStatus,
+ recordPaymentVerifyFailure,
+ resetPaymentVerifyAttempts,
+ MAX_PAYMENT_VERIFY_FAILURES,
+ PAYMENT_SUPPORT_ADMIN_USERNAME,
 } from '@/lib/bot-session-store';
 import { signAdminToken } from '@/lib/admin-auth';
 import { askAdminAi, formatAdminAiTelegramHtml } from '@/lib/admin-ai';
@@ -308,6 +313,55 @@ export async function POST(request: Request) {
  // Helper to get Admin Telegram IDs (Super-Admins + DB Admins + Channel Admins)
  const getAdminIds = async (): Promise<number[]> => {
  return await getAdminTelegramIds();
+ };
+
+ const sendPaymentAdminHandoff = async (
+ targetChatId: number,
+ reason?: string,
+ editMessageId?: number
+ ): Promise<void> => {
+ const adminHandle = `@${PAYMENT_SUPPORT_ADMIN_USERNAME}`;
+ const reasonLine = reason ? `\n\n<i>Last error: ${escapeHtml(reason.slice(0, 180))}</i>` : '';
+ const handoffText = `<b>Admin Verification Required / በአድሚን ማረጋገጫ ያስፈልጋል</b>\n\n<blockquote>Automatic payment verification failed ${MAX_PAYMENT_VERIFY_FAILURES} times. Please send your payment receipt screenshot directly to our Admin (<b>${escapeHtml(adminHandle)}</b>) so they can verify and activate your pass manually.\n\nየክፍያ ማረጋገጫው ${MAX_PAYMENT_VERIFY_FAILURES} ጊዜ ስላልተሳካ፣ እባክዎ የክፍያ ደረሰኝዎን በቀጥታ ለአድሚን (<b>${escapeHtml(adminHandle)}</b>) ይላኩና በእጅ አረጋግጠው ይከፍቱልዎታል።${reasonLine}</blockquote>`;
+ const handoffKeyboard = [
+ [{ text: 'Contact Admin / አድሚኑን ያናግሩ >', url: `https://t.me/${PAYMENT_SUPPORT_ADMIN_USERNAME}` }],
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ ];
+ if (editMessageId) {
+ await sendOrEditCard(targetChatId, handoffText, handoffKeyboard, editMessageId);
+ } else {
+ await sendTelegram('sendMessage', {
+ chat_id: targetChatId,
+ text: handoffText,
+ parse_mode: 'HTML',
+ reply_markup: { inline_keyboard: handoffKeyboard },
+ });
+ }
+ };
+
+ const handlePaymentVerificationFailure = async (
+ targetChatId: number,
+ failMsg: string,
+ retryHint?: string
+ ): Promise<void> => {
+ const attempt = await recordPaymentVerifyFailure(targetChatId, failMsg);
+ if (attempt.locked) {
+ await sendPaymentAdminHandoff(targetChatId, failMsg);
+ return;
+ }
+ const remainingLine = `<i>Remaining automatic attempts: ${attempt.remaining} of ${MAX_PAYMENT_VERIFY_FAILURES} / የቀረው ሙከራ: ${attempt.remaining} ከ ${MAX_PAYMENT_VERIFY_FAILURES}</i>`;
+ const hintBlock = retryHint ? `\n\n${retryHint}` : '';
+ await sendTelegram('sendMessage', {
+ chat_id: targetChatId,
+ text: `<b>Verification Failed / ክፍያው አልተረጋገጠም</b>\n\n<blockquote>${failMsg}${hintBlock}\n\n${remainingLine}</blockquote>`,
+ parse_mode: 'HTML',
+ reply_markup: {
+ inline_keyboard: [
+ [{ text: 'Try Again / ሌላ ደረሰኝ ላክ', callback_data: 'payment_upload_prompt' }],
+ [{ text: 'Contact Admin / አድሚኑን ያናግሩ >', url: `https://t.me/${PAYMENT_SUPPORT_ADMIN_USERNAME}` }],
+ ],
+ },
+ });
  };
 
  // Helper to get persistent registered admin usernames
@@ -8679,6 +8733,11 @@ Your anonymous listing (<code>#${targetCode}</code>) has been reviewed and appro
  }
 
  if (callbackData === 'payment_upload_prompt') {
+ const payAttemptStatus = await getPaymentVerifyAttemptStatus(chatId);
+ if (payAttemptStatus.locked) {
+ await sendPaymentAdminHandoff(chatId, undefined, msgId);
+ return NextResponse.json({ ok: true });
+ }
  const session = getSession(chatId);
  await saveSession({
  telegram_id: chatId,
@@ -10823,6 +10882,12 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  return NextResponse.json({ ok: true });
  }
 
+ const verifyAttemptStatus = await getPaymentVerifyAttemptStatus(chatId);
+ if (verifyAttemptStatus.locked) {
+ await sendPaymentAdminHandoff(chatId);
+ return NextResponse.json({ ok: true });
+ }
+
  const verifyLockKey = `tx_pay:${reference}`;
  if (!(await acquireActionLock(verifyLockKey, 20000))) {
  await tgSend(
@@ -10868,11 +10933,12 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  : (payerIsAm
  ? `የተከፈለው መጠን (${Number(verifyResult.paidAmount ?? 0).toFixed(2)} ETB) ከሚያስፈልገው 100 ETB ያነሰ ነው።`
  : `Paid amount (${Number(verifyResult.paidAmount ?? 0).toFixed(2)} ETB) is less than the required 100 ETB.`);
- await tgSend(
+ await handlePaymentVerificationFailure(
  chatId,
+ failMsg || 'Verification failed',
  payerIsAm
- ? `<b>ክፍያው አልተረጋገጠም</b>\n\n${failMsg}\n\nእባክዎ የደረሰኝ ቁጥርዎን ደግመው ያረጋግጡና እንደገና ይሞክሩ።`
- : `<b>Verification Failed</b>\n\n${failMsg}\n\nPlease double-check your reference number and try again.`
+ ? 'እባክዎ የደረሰኝ ቁጥርዎን ደግመው ያረጋግጡና እንደገና ይሞክሩ።'
+ : 'Please double-check your reference number and try again.'
  );
  return NextResponse.json({ ok: true });
  }
@@ -10944,6 +11010,7 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  }
 
  // 5. Activate 3-Month Unified Membership Pass
+ await resetPaymentVerifyAttempts(chatId);
  await activateUserMembership(chatId, orderId, canonicalVerifiedRef);
 
  // 6. Check if there's an accepted pending_payment match ready to unlock
@@ -11796,6 +11863,11 @@ All administrators of this channel can now use bot admin features, and approved 
  );
 
  if (isAwaitingPayment) {
+ const prePhotoAttempt = await getPaymentVerifyAttemptStatus(chatId);
+ if (prePhotoAttempt.locked) {
+ await sendPaymentAdminHandoff(chatId);
+ return NextResponse.json({ ok: true });
+ }
  const captionText = (message.caption || '').trim();
  const captionRef = extractTransactionReference(captionText);
 
@@ -13442,6 +13514,11 @@ All administrators of this channel can now use bot admin features, and approved 
 
  // Handle 3-Month Unified Membership Pass Payment Reference Submission
  if (session.step && (session.step.startsWith('awaiting_payment_for_membership:') || session.step === 'payment_input_ref')) {
+ const memAttemptStatus = await getPaymentVerifyAttemptStatus(chatId);
+ if (memAttemptStatus.locked) {
+ await sendPaymentAdminHandoff(chatId);
+ return NextResponse.json({ ok: true });
+ }
  const isScreenshotFallbackOnly = text === '__SCREENSHOT_AI_VERIFY__' && Boolean(uploadedReceiptBuffer);
  const extractedRef = isScreenshotFallbackOnly ? '' : extractTransactionReference(text);
  const txRef = extractedRef ? normalizeCanonicalTransactionRef(extractedRef) : '';
@@ -13510,19 +13587,9 @@ All administrators of this channel can now use bot admin features, and approved 
  ? ((verifyRes.messageAm && verifyRes.message) ? `${verifyRes.message}\n\n${verifyRes.messageAm}` : (verifyRes.message || 'Verification failed'))
  : `Paid amount (${Number(verifyRes.paidAmount ?? 0).toFixed(2)} ETB) is below the required 100 ETB 3-Month Pass fee.\n\nየተከፈለው መጠን (${Number(verifyRes.paidAmount ?? 0).toFixed(2)} ETB) ከሚያስፈልገው 100 ETB ያነሰ ነው።`;
  const retryHint = verifyRes.errorCode === 'CONFIG_ERROR' || verifyRes.errorCode === 'SERVICE_MAINTENANCE'
- ? `Please try again shortly or contact Admin @spacematchaddissupport if the issue persists.\nእባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ ወይም @spacematchaddissupport ያነጋግሩ።`
+ ? `Please try again shortly or contact Admin @${PAYMENT_SUPPORT_ADMIN_USERNAME} if the issue persists.\nእባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ ወይም @${PAYMENT_SUPPORT_ADMIN_USERNAME} ያነጋግሩ።`
  : `Please upload a clear screenshot of your receipt or send a valid transaction code / receipt link and try again.\nእባክዎ ግልጽ የደረሰኝ ፎቶ ወይም ትክክለኛ የግብይት ቁጥር ደግመው ይላኩ።`;
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: `<b>Verification Failed / ክፍያው አልተረጋገጠም</b>\n\n<blockquote>${failMsg}\n\n${retryHint}</blockquote>`,
- parse_mode: 'HTML',
- reply_markup: {
-  inline_keyboard: [
-   [{ text: 'Try Again / ሌላ ደረሰኝ ላክ', callback_data: 'payment_upload_prompt' }],
-   [{ text: 'Support / ድጋፍ ያግኙ >', url: 'https://t.me/spacematchaddissupport' }],
-  ],
- },
- });
+ await handlePaymentVerificationFailure(chatId, failMsg, retryHint);
  return NextResponse.json({ ok: true });
  }
 
@@ -13596,6 +13663,7 @@ All administrators of this channel can now use bot admin features, and approved 
  if (uploadedReceiptSha256) {
  await recordRedeemedReceiptHash(uploadedReceiptSha256, canonicalVerifiedRef, chatId);
  }
+ await resetPaymentVerifyAttempts(chatId);
  await activateUserMembership(chatId, orderId, canonicalVerifiedRef);
 
  const purpose = session.draft_data?.membership_purpose;
@@ -13708,6 +13776,11 @@ All administrators of this channel can now use bot admin features, and approved 
 
  // Legacy Unlock Reference Step -> Fail closed to unified 100 ETB Pass + Fayda + Double-Blind Flow
  if (session.step.startsWith('awaiting_payment_for_unlock:')) {
+ const unlockAttemptStatus = await getPaymentVerifyAttemptStatus(chatId);
+ if (unlockAttemptStatus.locked) {
+ await sendPaymentAdminHandoff(chatId);
+ return NextResponse.json({ ok: true });
+ }
  const isUnlockImgOnly = text === '__SCREENSHOT_AI_VERIFY__' && Boolean(uploadedReceiptBuffer);
  const extractedRef = isUnlockImgOnly ? '' : extractTransactionReference(text);
  const txRef = extractedRef ? normalizeCanonicalTransactionRef(extractedRef) : '';
@@ -13769,17 +13842,8 @@ All administrators of this channel can now use bot admin features, and approved 
  const failMsg = !verifyRes.success
  ? ((verifyRes.messageAm && verifyRes.message) ? `${verifyRes.message}\n\n${verifyRes.messageAm}` : (verifyRes.message || 'Verification failed'))
  : `Paid amount (${Number(verifyRes.paidAmount ?? 0).toFixed(2)} ETB) is below the required 100 ETB fee.\n\nየተከፈለው መጠን (${Number(verifyRes.paidAmount ?? 0).toFixed(2)} ETB) ከሚያስፈልገው 100 ETB ያነሰ ነው።`;
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: `<b>Verification Failed / ክፍያው አልተረጋገጠም</b>\n\n<blockquote>${failMsg}\n\nPlease upload a full uncropped screenshot (showing QR code), forward your bank SMS link, or double-check your transaction code.\nእባክዎ ሙሉ የደረሰኝ ፎቶ (QR ኮድ ያለበት) ወይም የSMS ማስፈንጠሪያ ደግመው ይላኩ።</blockquote>`,
- parse_mode: 'HTML',
- reply_markup: {
-  inline_keyboard: [
-   [{ text: 'Try Again / ሌላ ደረሰኝ ላክ', callback_data: 'payment_upload_prompt' }],
-   [{ text: 'Support / ድጋፍ ያግኙ >', url: 'https://t.me/spacematchaddissupport' }],
-  ],
- },
- });
+ const retryHint = `Please upload a full uncropped screenshot (showing QR code), forward your bank SMS link, or double-check your transaction code.\nእባክዎ ሙሉ የደረሰኝ ፎቶ (QR ኮድ ያለበት) ወይም የSMS ማስፈንጠሪያ ደግመው ይላኩ።`;
+ await handlePaymentVerificationFailure(chatId, failMsg, retryHint);
  return NextResponse.json({ ok: true });
  }
 
@@ -13855,6 +13919,7 @@ All administrators of this channel can now use bot admin features, and approved 
  if (uploadedReceiptSha256) {
  await recordRedeemedReceiptHash(uploadedReceiptSha256, canonicalVerifiedRef, chatId);
  }
+ await resetPaymentVerifyAttempts(chatId);
  await activateUserMembership(chatId, unlockOrderId, canonicalVerifiedRef);
 
  if (!(await isUserFaydaVerified(chatId))) {

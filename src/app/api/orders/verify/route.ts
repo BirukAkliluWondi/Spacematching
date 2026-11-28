@@ -16,6 +16,10 @@ import {
   findRedeemedOrderByCanonicalRef,
   isReceiptHashRedeemed,
   recordRedeemedReceiptHash,
+  getPaymentVerifyAttemptStatus,
+  recordPaymentVerifyFailure,
+  resetPaymentVerifyAttempts,
+  PAYMENT_SUPPORT_ADMIN_USERNAME,
 } from '@/lib/bot-session-store';
 import { validateTelegramInitData } from '@/lib/telegram-auth';
 import { escapeHtml } from '@/lib/telegram';
@@ -60,6 +64,18 @@ export async function POST(request: Request) {
     }
 
     const { order_id, telegram_id, transaction_reference, receipt_image } = parsed;
+
+    const attemptStatus = await getPaymentVerifyAttemptStatus(telegram_id);
+    if (attemptStatus.locked) {
+      return NextResponse.json(
+        {
+          error: `Automatic payment verification failed ${attemptStatus.maxAttempts} times. Please send your payment receipt screenshot directly to Admin @${PAYMENT_SUPPORT_ADMIN_USERNAME} to verify.`,
+          adminUsername: PAYMENT_SUPPORT_ADMIN_USERNAME,
+          locked: true,
+        },
+        { status: 429 }
+      );
+    }
 
     let rawTxRef = transaction_reference ? extractTransactionReference(transaction_reference) : '';
     let cleanTxRef = rawTxRef ? normalizeCanonicalTransactionRef(rawTxRef) : '';
@@ -115,13 +131,16 @@ export async function POST(request: Request) {
         cleanTxRef = normalizeCanonicalTransactionRef(earlyImgCheck.transactionNumber) || earlyImgCheck.transactionNumber.toUpperCase();
         ocrBankHint = earlyImgCheck.bank || ocrBankHint;
       } else if (!cleanTxRef) {
+        const failRes = await recordPaymentVerifyFailure(telegram_id, earlyImgCheck.message);
         return NextResponse.json(
           {
-            error:
-              earlyImgCheck.message ||
-              'Could not extract a valid transaction reference. Please upload a clearer receipt screenshot or enter your full receipt link.',
+            error: failRes.locked
+              ? `Automatic payment verification failed 2 times. Please send your payment receipt screenshot directly to Admin @${PAYMENT_SUPPORT_ADMIN_USERNAME} to verify.`
+              : `${earlyImgCheck.message || 'Could not extract a valid transaction reference. Please upload a clearer receipt screenshot or enter your full receipt link.'} (${failRes.remaining} automatic attempt remaining before Admin handoff)`,
+            locked: failRes.locked,
+            adminUsername: failRes.locked ? PAYMENT_SUPPORT_ADMIN_USERNAME : undefined,
           },
-          { status: 400 }
+          { status: failRes.locked ? 429 : 400 }
         );
       }
     }
@@ -229,14 +248,19 @@ export async function POST(request: Request) {
     }
 
     if (!verification.success) {
+      const failRes = await recordPaymentVerifyFailure(telegram_id, verification.message);
       return NextResponse.json(
         {
-          error: verification.message,
+          error: failRes.locked
+            ? `Automatic payment verification failed 2 times. Please send your payment receipt screenshot directly to Admin @${PAYMENT_SUPPORT_ADMIN_USERNAME} to verify.`
+            : `${verification.message} (${failRes.remaining} automatic attempt remaining before Admin handoff)`,
           message: verification.message,
           messageAm: verification.messageAm,
           errorCode: verification.errorCode,
+          locked: failRes.locked,
+          adminUsername: failRes.locked ? PAYMENT_SUPPORT_ADMIN_USERNAME : undefined,
         },
-        { status: 400 }
+        { status: failRes.locked ? 429 : 400 }
       );
     }
 
@@ -293,6 +317,7 @@ export async function POST(request: Request) {
     if (receiptSha256) {
       await recordRedeemedReceiptHash(receiptSha256, canonicalTxRef, telegram_id);
     }
+    await resetPaymentVerifyAttempts(telegram_id);
     await activateUserMembership(telegram_id, order.id, canonicalTxRef);
 
     // 5. Notify user in Telegram to trigger double-blind mutual consent (NO unconsented PII revealed)
