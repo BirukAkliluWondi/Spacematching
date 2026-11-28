@@ -851,7 +851,7 @@ export async function postCustomToChannel(
           ]
         : []),
       [
-        { text: 'Search / የቤት አጋር ፈልግልኝ >', url: `https://t.me/${botUsername}?start=search_roommate` },
+        { text: 'Search for a Roommate / ፈልግ', url: `https://t.me/${botUsername}?start=search_roommate` },
       ],
       [
         { text: 'Post Profile / መረጃዬን ልለጥፍ >', url: `https://t.me/${botUsername}?start=post_profile` },
