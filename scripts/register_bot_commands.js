@@ -14,13 +14,10 @@ async function main() {
     { command: 'post', description: '🏠 List Space / Room for Rent' },
     { command: 'verify', description: '🛡️ Verify Fayda National ID' },
     { command: 'myorders', description: '📂 View My Unlocked Contact Details' },
-    { command: 'browse', description: '📱 Open SpaceMatch Mini App' },
     { command: 'match', description: '🎯 Search Roommates & Rooms by Sub-city' },
-    { command: 'help', description: '❓ Platform Instructions & Guide' },
     { command: 'support', description: '💬 Contact Admin Support' },
     { command: 'admin', description: '👑 Admin Approval & Control Panel' },
     { command: 'cancel', description: '❌ Cancel Current Action' },
-    { command: 'stats', description: '📊 System Analytics (Admin)' },
   ];
 
   const res = await fetch(`https://api.telegram.org/bot${botToken}/setMyCommands`, {
