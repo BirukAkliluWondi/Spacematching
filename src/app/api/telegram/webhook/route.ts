@@ -14,6 +14,7 @@ import {
  saveDraft,
  getRoommateDraft,
  saveRoommateDraft,
+ deleteRoommateDraft,
  markRoommateDraftClosed,
  getAllSpaceDrafts,
  getAllRoommateDrafts,
@@ -27,6 +28,10 @@ import {
  removeManagedChannel,
  ManagedChannel,
  getNextSpmarbrCode,
+ peekNextSpmarbrCode,
+ commitSpmarbrCode,
+ isPermanentListingCode,
+ makeTempSubmissionKey,
  getUserMembershipStatus,
  activateUserMembership,
  invalidateMembershipCache,
@@ -2685,8 +2690,9 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     profileData: Record<string, any>,
     messageIdToEdit?: number
   ) => {
-    const codeDisplay = profileData.display_code ? `#${profileData.display_code.replace(/^#/, '')}` : '#PENDING';
-    const targetIdentifier = profileData.display_code || profileData.id;
+    const rawPreviewCode = String(profileData.display_code || '').trim().replace(/^#/, '');
+    const codeDisplay = isPermanentListingCode(rawPreviewCode) ? `#${rawPreviewCode}` : '#PENDING';
+    const targetIdentifier = rawPreviewCode || profileData.id || `TMP_${chatId}`;
     const areasDisplay = Array.isArray(profileData.locations || profileData.preferred_subcity)
       ? (profileData.locations || profileData.preferred_subcity).join(', ')
       : 'Addis Ababa';
@@ -2753,32 +2759,32 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  activeMsgId?: number,
  fromUser?: { first_name?: string; last_name?: string; username?: string }
  ) => {
- let displayCode = draft.display_code;
+ let displayCode = isPermanentListingCode(draft.display_code) ? String(draft.display_code).trim().replace(/^#/, '') : '';
  let existingProfStatus: string | null = null;
  let existingProfCode: string | null = null;
- const isNewChannelPost = Boolean(draft.is_new_post && (!draft.display_code || !String(draft.display_code).toUpperCase().startsWith('SPMARBR')));
+ let existingProfMsgId: number | null = null;
  try {
  const { data: existingProf } = await supabaseAdmin
  .from('profiles')
- .select('display_code, status')
+ .select('display_code, status, channel_message_id')
  .eq('telegram_id', chatId)
  .maybeSingle();
  existingProfStatus = existingProf?.status || null;
  existingProfCode = existingProf?.display_code || null;
- if (isNewChannelPost) {
-   displayCode = await getNextSpmarbrCode('seeker');
- } else if (!displayCode || !displayCode.toUpperCase().startsWith('SPMARBR')) {
-   if (existingProf?.display_code && existingProf.display_code.toUpperCase().startsWith('SPMARBR')) {
-     displayCode = existingProf.display_code;
-   } else {
-     displayCode = await getNextSpmarbrCode('seeker');
-   }
+ existingProfMsgId = existingProf?.channel_message_id || null;
+ const hasExistingLiveCode = Boolean(
+   existingProf?.display_code &&
+   isPermanentListingCode(existingProf.display_code) &&
+   existingProf.channel_message_id
+ );
+ if (!displayCode && hasExistingLiveCode && !draft.is_new_post) {
+   displayCode = String(existingProf!.display_code).trim().replace(/^#/, '');
  }
- } catch {
- if (!displayCode || !displayCode.toUpperCase().startsWith('SPMARBR')) {
-   displayCode = await getNextSpmarbrCode('seeker');
- }
- }
+ } catch {}
+ // Never consume a permanent SPMARBR# sequence number before admin approval & channel broadcast succeed.
+ const internalProfileCode =
+   displayCode ||
+   (existingProfCode && isPermanentListingCode(existingProfCode) && existingProfMsgId ? existingProfCode : `MEM_${chatId}`);
 
  const preferredSubs = draft.preferred_subcity || ['Bole'];
  const userAge = draft.age || 24;
@@ -2815,14 +2821,13 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
 
  const isChannelDraftOnly = draft.mode === 'post_to_channel';
  const preservedProfileCode =
- existingProfCode && existingProfCode.toUpperCase().startsWith('SPMARWR') && isChannelDraftOnly
+ existingProfCode && isPermanentListingCode(existingProfCode) && existingProfMsgId
  ? existingProfCode
- : displayCode;
- const isCodeChanged = Boolean(isChannelDraftOnly && existingProfCode && preservedProfileCode.toUpperCase() !== existingProfCode.toUpperCase());
+ : internalProfileCode;
  const profileStatusForSave = isChannelDraftOnly
- ? (existingProfStatus === 'active' ? 'active' : 'paused')
+ ? (existingProfStatus === 'active' && existingProfMsgId ? 'active' : 'paused')
  : 'active';
- const profileOnboardingStepForSave = isChannelDraftOnly && existingProfStatus !== 'active'
+ const profileOnboardingStepForSave = isChannelDraftOnly && !(existingProfStatus === 'active' && existingProfMsgId)
  ? 'draft'
  : 'completed';
 
@@ -2830,7 +2835,6 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  const profilePayload: Record<string, any> = {
  telegram_id: chatId,
  display_code: preservedProfileCode,
- ...(isCodeChanged ? { channel_message_id: null } : {}),
  onboarding_step: profileOnboardingStepForSave,
  gender: userGender,
  locations: preferredSubs,
@@ -2918,29 +2922,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  console.warn('[completeSeekerOnboarding] roommate_profiles sync warning:', rmErr);
  }
 
- // 4. Save roommate draft cache (stays draft until explicit Submit + Pass)
- await saveRoommateDraft({
- id: displayCode,
- display_code: displayCode,
- user_telegram_id: chatId,
- user_name: resolvedProfileFullName,
- username: fromUser?.username || null,
- ...(resolvedPhoneForProfile ? { contact_phone: resolvedPhoneForProfile } : {}),
- preferred_subcity: preferredSubs,
- my_gender: userGender,
- age: userAge,
- job: userJob,
- preferred_gender: userPrefGender,
- budget_min: userBudgetMin,
- budget_max: userBudgetMax,
- house_rules: userHouseRules,
- lifestyle_bio: formattedTraits,
- unlock_fee: 100,
- fayda_status: 'verified',
- status: 'pending_approval',
- created_at: new Date().toISOString(),
- updated_at: new Date().toISOString(),
- });
+ // 4. Unsubmitted preview / connect-only users do NOT create pending_roommate_drafts or consume SPMARBR codes.
 
  // ── Branch 1: User requested connection with a channel post target ──
  if (targetId || targetCode) {
@@ -3150,7 +3132,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  // ── Branch 2: Post to Channel flow ──
  const profileForReview = {
  ...(savedProfile || {}),
- display_code: displayCode,
+ display_code: displayCode || undefined,
  gender: userGender,
  age: userAge,
  job: userJob,
@@ -3689,12 +3671,10 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     draft: Record<string, any>,
     messageIdToEdit?: number
   ) => {
-    let displayCode = draft.display_code;
-    if (!displayCode || !displayCode.toUpperCase().startsWith('SPMARWR')) {
-      displayCode = await getNextSpmarbrCode('space_available');
-      draft.display_code = displayCode;
-    }
-    const cleanDisplayCode = displayCode.replace(/^#/, '');
+    const rawSpaceCode = String(draft.display_code || '').trim().replace(/^#/, '');
+    const hasPermSpaceCode = isPermanentListingCode(rawSpaceCode) && /^SPMARWR/i.test(rawSpaceCode);
+    const cleanDisplayCode = hasPermSpaceCode ? rawSpaceCode : 'PENDING';
+    const submitKey = hasPermSpaceCode ? rawSpaceCode : `TMP_${chatId}`;
 
     const subcity = draft.preferred_subcity?.[0] || draft.location || 'Addis Ababa';
     const rentNum = Number(draft.space_rent || 0);
@@ -3733,7 +3713,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
       [
         {
           text: 'Submit Profile / ለአድሚን ላክ >',
-          callback_data: `space_submit_admin:${cleanDisplayCode}`,
+          callback_data: `space_submit_admin:${submitKey}`,
         },
       ],
       [{ text: 'Back to Photos / ወደ ፎቶዎች ተመለስ', callback_data: 'space_back_to_photos' }],
@@ -3748,7 +3728,11 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     await saveSession({
       telegram_id: chatId,
       step: 'space_preview',
-      draft_data: { ...draft, display_code: cleanDisplayCode, card_msg_id: newId || activeMsgId },
+      draft_data: {
+        ...draft,
+        display_code: hasPermSpaceCode ? rawSpaceCode : undefined,
+        card_msg_id: newId || activeMsgId,
+      },
       updated_at: new Date().toISOString(),
     }, true);
     return newId;
@@ -4494,11 +4478,14 @@ ${postPreview}
  const { data: pData } = await supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle();
  prof = pData;
 
- let displayCode = (metadata?.displayCode || draft.display_code || prof?.display_code || '').replace(/^#/, '');
- const shouldMintFreshCode = Boolean((metadata?.is_new_post || draft.is_new_post) && !metadata?.displayCode && !draft.display_code);
- if (shouldMintFreshCode || !displayCode || !displayCode.toUpperCase().startsWith('SPMARBR')) {
- displayCode = await getNextSpmarbrCode('seeker');
+ let displayCode = String(metadata?.displayCode || draft.display_code || '').trim().replace(/^#/, '');
+ // Never allocate a permanent SPMARBR# number on submission; only allocate/commit after Admin approval + channel broadcast succeed.
+ if (!displayCode || !/^TMPR_/i.test(displayCode) && !isPermanentListingCode(displayCode)) {
+   displayCode = makeTempSubmissionKey(chatId, 'seeker');
+ } else if ((metadata?.is_new_post || draft.is_new_post) && !metadata?.displayCode && !draft.display_code) {
+   displayCode = makeTempSubmissionKey(chatId, 'seeker');
  }
+ const isRealLiveCode = isPermanentListingCode(displayCode) && Boolean(prof?.channel_message_id);
 
  const subcities = metadata?.subcities || (Array.isArray(prof?.locations) && prof.locations.length > 0 ? prof.locations : (Array.isArray(draft.preferred_subcity) ? draft.preferred_subcity : ['Addis Ababa']));
  const subcitiesStr = Array.isArray(subcities) ? subcities.join(', ') : String(subcities);
@@ -4516,8 +4503,9 @@ ${postPreview}
  const ageStr = `${userAge} yrs`;
  const resolvedSubmitPhone = normalizeEthiopianPhone(draft.phone_number || draft.contact_phone || prof?.phone_number) || (await getSavedUserPhone(chatId)) || null;
 
- const nextSeekerCode = prof?.display_code && String(prof.display_code).toUpperCase().startsWith('SPMARWR') ? prof.display_code : displayCode;
- const seekerCodeChanged = Boolean(prof?.display_code && nextSeekerCode.toUpperCase() !== String(prof.display_code).toUpperCase());
+ const profAlreadyPublished = Boolean(prof?.display_code && isPermanentListingCode(prof.display_code) && prof?.channel_message_id);
+ const nextSeekerCode = profAlreadyPublished ? prof.display_code : displayCode;
+ const seekerCodeChanged = Boolean(!profAlreadyPublished && prof?.display_code && nextSeekerCode.toUpperCase() !== String(prof.display_code).toUpperCase());
  const { error: profUpsertErr } = await supabaseAdmin.from('profiles').upsert({
  telegram_id: chatId,
  display_code: nextSeekerCode,
@@ -4529,8 +4517,7 @@ ${postPreview}
  roommate_traits: traitsWithRules,
  ...(resolvedSubmitPhone ? { phone_number: resolvedSubmitPhone } : {}),
  kyc_status: 'verified',
- status: 'paused',
- onboarding_step: 'pending_approval',
+ ...(profAlreadyPublished ? {} : { status: 'paused', onboarding_step: 'pending_approval' }),
  }, { onConflict: 'telegram_id' });
  if (profUpsertErr) {
  console.error('[submitSeekerListingToAdmin] profiles upsert error:', profUpsertErr);
@@ -4574,7 +4561,7 @@ ${postPreview}
  const userConfirmText = `<b>Congratulations, you have successfully registered! / እንኳን ደስ አለዎት፣ በተሳካ ሁኔታ ተመዝግበዋል!</b>
 <b>Profile Submitted for Activation / መረጃዎ ለግምገማ በተሳካ ሁኔታ ደርሷል</b>
 
-<blockquote>• <b>Listing Code / መለያ ኮድ:</b> <code>#${displayCode}</code>
+<blockquote>• <b>Listing Code / መለያ ኮድ:</b> <code>${isRealLiveCode ? `#${displayCode}` : 'Pending (# assigned upon channel post)'}</code>
 • <b>Target Areas / አካባቢዎች:</b> <code>${subcitiesStr}</code>
 • <b>Budget Range / በጀት:</b> <code>${escapeHtml(budgetLabel)}</code>
 • <b>House Rules / የቤት ህጎች:</b> ${escapeHtml(houseRulesStr)}
@@ -4684,8 +4671,9 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  }
 
  let cleanCode = (metadata?.cleanCode || draft.display_code || '').trim().replace(/^#/, '');
- if (!cleanCode || cleanCode.startsWith('RM') || !cleanCode.toUpperCase().startsWith('SPMARWR')) {
- cleanCode = await getNextSpmarbrCode('space_available');
+ // Never allocate a permanent SPMARWR# code until admin approves & channel broadcast succeeds.
+ if (!cleanCode || cleanCode.startsWith('RM') || (!/^TMPW_/i.test(cleanCode) && !isPermanentListingCode(cleanCode))) {
+ cleanCode = makeTempSubmissionKey(chatId, 'space_available');
  }
 
  const subcity = metadata?.subcity || draft.preferred_subcity?.[0] || draft.location || 'Addis Ababa';
@@ -4700,7 +4688,7 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  const userAge = metadata?.age || draft.age || 24;
 
  const [{ data: existingSpaceProf }, { data: dbUser }] = await Promise.all([
-   supabaseAdmin.from('profiles').select('display_code').eq('telegram_id', chatId).maybeSingle(),
+   supabaseAdmin.from('profiles').select('display_code, channel_message_id').eq('telegram_id', chatId).maybeSingle(),
    supabaseAdmin.from('users').select('first_name, last_name, username').eq('telegram_id', chatId).maybeSingle(),
  ]);
 
@@ -4711,8 +4699,9 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
    'Verified Space Owner';
  const resolvedOwnerUsername = fromCallbackUser?.username || dbUser?.username || null;
 
- // Preserve user's existing SPMARBR Seeker row if they have one; only write Space to profiles if no active Seeker row exists
- if (!existingSpaceProf?.display_code || !String(existingSpaceProf.display_code).toUpperCase().startsWith('SPMARBR')) {
+ // Preserve any already-published listing on profiles; otherwise track pending submission under temp key
+ const hasPublishedProfile = Boolean(existingSpaceProf?.display_code && isPermanentListingCode(existingSpaceProf.display_code) && existingSpaceProf?.channel_message_id);
+ if (!hasPublishedProfile) {
    await supabaseAdmin.from('profiles').upsert({
      telegram_id: chatId,
      display_code: cleanCode,
@@ -4768,7 +4757,7 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  const userConfirmText = `<b>Congratulations, you have successfully registered! / እንኳን ደስ አለዎት፣ በተሳካ ሁኔታ ተመዝግበዋል!</b>
 <b>Space Listing Submitted for Activation / የክፍል መረጃዎ ለግምገማ በተሳካ ሁኔታ ደርሷል</b>
 
-<blockquote>• <b>Listing Code / መለያ ኮድ:</b> <code>#${escapeHtml(cleanCode)}</code>
+<blockquote>• <b>Listing Code / መለያ ኮድ:</b> <code>${isPermanentListingCode(cleanCode) ? `#${escapeHtml(cleanCode)}` : 'Pending (# assigned upon channel post)'}</code>
 • <b>Space Type / አይነት:</b> ${escapeHtml(spaceType)}
 • <b>Total Rent / ጠቅላላ ኪራይ:</b> <b>${rentNum > 0 ? rentNum.toLocaleString() + ' ETB/mo' : 'Contact for Rent'}</b>
 • <b>Roommate Share / ድርሻ:</b> <b>${shareNum > 0 ? shareNum.toLocaleString() + ' ETB/mo' : 'Split equally'}</b>
@@ -5579,8 +5568,9 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  if (profs && profs.length > 0) {
  for (const p of profs) {
- count++;
  const code = String(p.display_code || `RM${String(p.id).slice(0, 6)}`).toUpperCase().replace(/^#/, '');
+ if (code.startsWith('MEM_') && !p.channel_message_id) continue;
+ count++;
  seenCodes.add(code);
  const { isClosed, badge } = formatListingStatusBadge(p.status, p.onboarding_step);
  const kindLabel = code.startsWith('SPMARWR') ? 'Space' : 'Roommate';
@@ -7573,7 +7563,9 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  const draft = session.draft_data || {};
  const isSpace = draft.category === 'entire' || draft.category === 'room_avail';
 
- const displayCode = await getNextSpmarbrCode(isSpace ? 'space_available' : 'seeker');
+ // Peek candidate sequential code first; commit ONLY if Telegram channel broadcast succeeds
+ const postCategory: 'seeker' | 'space_available' = isSpace ? 'space_available' : 'seeker';
+ const displayCode = await peekNextSpmarbrCode(postCategory);
 
  const subcities = draft.locations || ['Bole'];
  const subcitiesStr = subcities.join(', ');
@@ -7620,68 +7612,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  const codeDigits = parseInt(displayCode.replace(/\D/g, ''), 10) || Math.floor(Math.random() * 1000000);
  const syntheticTgId = - (1000000000 + codeDigits);
 
- // 1. Save to Supabase profiles with unique synthetic ID and admin tracking
- const baseAdminPostPayload = {
- telegram_id: syntheticTgId,
- display_code: displayCode,
- gender: draft.gender || 'Any',
- locations: subcities,
- budget_min: budgetMin,
- budget_max: budgetNum,
- roommate_traits: bioStr,
- kyc_status: 'verified',
- status: 'active',
- onboarding_step: 'completed',
- telegram_username: contactUsername,
- phone_number: contactPhone,
- full_name: contactName,
- };
- const primarySaveRes = await supabaseAdmin
- .from('profiles')
- .upsert({ ...baseAdminPostPayload, preferred_gender: prefGenderStr }, { onConflict: 'display_code' })
- .select('*')
- .single();
- let savedProfile = primarySaveRes.data;
- let saveErr = primarySaveRes.error;
- if (saveErr && isMissingColumnError(saveErr)) {
- const fbSaveRes = await supabaseAdmin
- .from('profiles')
- .upsert(baseAdminPostPayload, { onConflict: 'display_code' })
- .select('*')
- .single();
- savedProfile = fbSaveRes.data;
- saveErr = fbSaveRes.error;
- }
-
- if (saveErr) {
- console.error('Error saving admin post to profiles:', saveErr);
- }
-
- // 2. Also save to draft store so it is cached in session drafts
- await saveRoommateDraft({
- id: savedProfile?.id || displayCode,
- user_telegram_id: syntheticTgId,
- display_code: displayCode,
- user_name: contactName,
- username: contactUsername,
- age: 24,
- my_gender: draft.gender || 'Any',
- preferred_gender: prefGenderStr,
- preferred_subcity: subcities,
- budget_min: budgetMin,
- budget_max: budgetNum,
- house_rules: cleanHouseRules,
- lifestyle_bio: bioStr,
- preferred_roommate: 'Clean, respectful, and compatible housemate.',
- listing_category: isSpace ? 'space_available' : 'seeker',
- status: 'approved',
- unlock_fee: 100,
- fayda_status: 'verified',
- created_at: new Date().toISOString(),
- updated_at: new Date().toISOString(),
- });
-
- // 3. Broadcast to channel with the 3 mandatory buttons
+ // Broadcast to channel FIRST; only commit sequence number and persist records if broadcast succeeds
  const targetChannel = await getPrimaryChannel();
 
  const postDraft = {
@@ -7727,13 +7658,60 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  });
 
  const channelMsgId = postRes?.result?.message_id;
+ if (!postRes?.ok || !channelMsgId) {
+ await sendOrEditCard(
+ chatId,
+ `<b>Broadcast Failed / ማስታወቂያው ወደ ቻናል አልተላከም</b>\n\n<blockquote>${escapeHtml(postRes?.description || 'Unable to post to Telegram channel. No listing number was consumed.')}</blockquote>`,
+ [
+ [{ text: 'Retry Publish / እንደገና ሞክር', callback_data: 'admin_post_confirm' }],
+ [{ text: 'Admin Menu / አድሚን ማውጫ', callback_data: 'admin_menu' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
 
- // 4. Update channel_message_id in DB & draft store (including JSON metadata fallback)
- if (channelMsgId) {
- await supabaseAdmin
+ await commitSpmarbrCode(displayCode, postCategory);
+
+ // 1. Save to Supabase profiles with unique synthetic ID and channel message ID
+ const baseAdminPostPayload = {
+ telegram_id: syntheticTgId,
+ display_code: displayCode,
+ channel_message_id: channelMsgId,
+ gender: draft.gender || 'Any',
+ locations: subcities,
+ budget_min: budgetMin,
+ budget_max: budgetNum,
+ roommate_traits: bioStr,
+ kyc_status: 'verified',
+ status: 'active',
+ onboarding_step: 'completed',
+ telegram_username: contactUsername,
+ phone_number: contactPhone,
+ full_name: contactName,
+ };
+ const primarySaveRes = await supabaseAdmin
  .from('profiles')
- .update({ channel_message_id: channelMsgId })
- .ilike('display_code', displayCode);
+ .upsert({ ...baseAdminPostPayload, preferred_gender: prefGenderStr }, { onConflict: 'display_code' })
+ .select('*')
+ .single();
+ let savedProfile = primarySaveRes.data;
+ let saveErr = primarySaveRes.error;
+ if (saveErr && isMissingColumnError(saveErr)) {
+ const fbSaveRes = await supabaseAdmin
+ .from('profiles')
+ .upsert(baseAdminPostPayload, { onConflict: 'display_code' })
+ .select('*')
+ .single();
+ savedProfile = fbSaveRes.data;
+ saveErr = fbSaveRes.error;
+ }
+
+ if (saveErr) {
+ console.error('Error saving admin post to profiles:', saveErr);
+ }
+
+ // 2. Also save to draft store as approved + live channel message ID
  await saveRoommateDraft({
  id: savedProfile?.id || displayCode,
  user_telegram_id: syntheticTgId,
@@ -7763,7 +7741,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  .ilike('id', displayCode);
  if (draftMsgUpd.error && isMissingColumnError(draftMsgUpd.error)) {
  // Already stored inside fayda_document_url JSON by saveRoommateDraft above
- }
  }
 
  await clearSession(chatId);
@@ -8000,8 +7977,8 @@ ${res.message}
  const session = getSession(chatId);
  const draft = session.draft_data || {};
  let cleanCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
- if (!cleanCode || cleanCode.startsWith('RM') || !cleanCode.toUpperCase().startsWith('SPMARWR')) {
- cleanCode = await getNextSpmarbrCode('space_available');
+ if (!cleanCode || cleanCode.startsWith('RM') || (!/^TMPW_/i.test(cleanCode) && !isPermanentListingCode(cleanCode))) {
+ cleanCode = makeTempSubmissionKey(chatId, 'space_available');
  }
  const subcity = draft.preferred_subcity?.[0] || draft.location || 'Addis Ababa';
  const rentNum = Number(draft.space_rent || 0);
@@ -8698,10 +8675,10 @@ ${res.message}
 
  const session = getSession(chatId);
  const draft = session.draft_data || {};
- let displayCode = (draft.display_code || cleanCode || prof?.display_code || '').replace(/^#/, '');
+ let displayCode = String(draft.display_code || cleanCode || '').trim().replace(/^#/, '');
  const isFreshPostSubmit = Boolean(draft.is_new_post && !draft.display_code && !cleanCode);
- if (isFreshPostSubmit || !displayCode || !displayCode.toUpperCase().startsWith('SPMARBR')) {
- displayCode = await getNextSpmarbrCode('seeker');
+ if (isFreshPostSubmit || !displayCode || (!/^TMPR_/i.test(displayCode) && !isPermanentListingCode(displayCode))) {
+ displayCode = makeTempSubmissionKey(chatId, 'seeker');
  }
  const subcities = (Array.isArray(draft.preferred_subcity) && draft.preferred_subcity.length > 0)
  ? draft.preferred_subcity
@@ -8751,14 +8728,39 @@ ${res.message}
 
  // Admin Action: Approve and Broadcast Roommate Profile to Channel
  if (callbackData.startsWith('admin_approve_profile:')) {
- const targetCode = callbackData.split(':')[1];
+ const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
  const adminIds = await getAdminIds();
  if (!adminIds.includes(chatId)) {
  await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can approve listings.`);
  return NextResponse.json({ ok: true });
  }
 
- const res = await broadcastRoommateProfileToChannel(targetCode);
+ const existingDraft = await getRoommateDraft(targetCode);
+ const isSpaceCategory = Boolean(
+ existingDraft?.listing_category === 'space_available' ||
+ existingDraft?.space_rent ||
+ /^TMPW_|^SPMARWR/i.test(targetCode)
+ );
+ const category: 'seeker' | 'space_available' = isSpaceCategory ? 'space_available' : 'seeker';
+
+ // Check if this listing already has a live permanent published code on the channel;
+ // otherwise peek the next sequential code (#SPMARBR1, #SPMARBR2...) and commit ONLY after broadcast succeeds.
+ let existingChannelMsgId: number | null = existingDraft?.channel_message_id || null;
+ if (!existingChannelMsgId && isPermanentListingCode(targetCode)) {
+ try {
+ const { data: existingProfRow } = await supabaseAdmin
+ .from('profiles')
+ .select('channel_message_id')
+ .ilike('display_code', targetCode)
+ .maybeSingle();
+ existingChannelMsgId = existingProfRow?.channel_message_id || null;
+ } catch {}
+ }
+
+ const alreadyPublished = isPermanentListingCode(targetCode) && Boolean(existingChannelMsgId);
+ const assignedCode = alreadyPublished ? targetCode.toUpperCase() : await peekNextSpmarbrCode(category);
+
+ const res = await broadcastRoommateProfileToChannel(targetCode, undefined, assignedCode);
  if (!res.success) {
  const isChatNotFound = (res.message || '').includes('chat not found');
  const targetChannel = await getPrimaryChannel();
@@ -8768,7 +8770,7 @@ ${res.message}
 
  await sendOrEditCard(
  chatId,
- `<b>Broadcast Error for #${targetCode}:</b>\n${res.message}${channelGuidance}`,
+ `<b>Broadcast Error for #${escapeHtml(targetCode)}:</b>\n${escapeHtml(res.message)}${channelGuidance}`,
  [
  [{ text: 'Retry Approval', callback_data: `admin_approve_profile:${targetCode}` }],
  [{ text: 'Manage Channels / Setup >', callback_data: 'admin_channels_setup' }],
@@ -8780,57 +8782,84 @@ ${res.message}
  }
 
  const channelMsgId = res.telegramMessageId;
- await supabaseAdmin
- .from('profiles')
- .update({ status: 'active', channel_message_id: channelMsgId })
- .ilike('display_code', targetCode);
+ const liveCode = (res.assignedCode || assignedCode).replace(/^#/, '');
 
- // Fetch user telegram_id from profiles to notify them & update drafts
- let userTgId: number | null = null;
+ // Broadcast succeeded -> permanently commit sequential display code & promote draft/profile
+ await commitSpmarbrCode(liveCode, category);
+
+ let userTgId: number | null = existingDraft?.user_telegram_id ? Number(existingDraft.user_telegram_id) : null;
  try {
- const { data: p } = await supabaseAdmin
+ const { data: pByCode } = await supabaseAdmin
  .from('profiles')
  .select('telegram_id')
  .ilike('display_code', targetCode)
  .maybeSingle();
- if (p?.telegram_id) userTgId = Number(p.telegram_id);
+ if (pByCode?.telegram_id) userTgId = Number(pByCode.telegram_id);
  } catch {}
 
- if (userTgId) {
+ const profilePromotePayload = {
+ display_code: liveCode,
+ status: 'active',
+ onboarding_step: 'completed',
+ ...(channelMsgId ? { channel_message_id: channelMsgId } : {}),
+ };
+ await supabaseAdmin
+ .from('profiles')
+ .update(profilePromotePayload)
+ .ilike('display_code', targetCode);
+
+ if (userTgId && userTgId > 0) {
+ try {
+ await supabaseAdmin
+ .from('profiles')
+ .update(profilePromotePayload)
+ .eq('telegram_id', userTgId);
+ } catch {}
  try {
  await supabaseAdmin
  .from('roommate_profiles')
- .update({ status: 'approved', channel_message_id: channelMsgId })
+ .update({
+ status: 'approved',
+ ...(channelMsgId ? { channel_message_id: channelMsgId } : {}),
+ })
  .eq('user_telegram_id', userTgId);
  } catch {}
  }
 
  try {
- const existingApproveDraft = await getRoommateDraft(targetCode);
- if (existingApproveDraft) {
+ if (existingDraft) {
  await saveRoommateDraft({
- ...existingApproveDraft,
- channel_message_id: channelMsgId || existingApproveDraft.channel_message_id,
+ ...existingDraft,
+ id: liveCode,
+ display_code: liveCode,
+ channel_message_id: channelMsgId || existingDraft.channel_message_id,
  status: 'approved',
  updated_at: new Date().toISOString(),
  });
  }
+ if (liveCode.toUpperCase() !== targetCode.toUpperCase()) {
+ await deleteRoommateDraft(targetCode);
+ } else {
  const draftApproveRes = await supabaseAdmin
  .from('pending_roommate_drafts')
  .update({ status: 'approved', channel_message_id: channelMsgId, updated_at: new Date().toISOString() })
- .ilike('id', targetCode);
+ .ilike('id', liveCode);
  if (draftApproveRes.error && isMissingColumnError(draftApproveRes.error)) {
  await supabaseAdmin
  .from('pending_roommate_drafts')
  .update({ status: 'approved', updated_at: new Date().toISOString() })
- .ilike('id', targetCode);
+ .ilike('id', liveCode);
+ }
  }
  } catch {}
+
+ invalidateRoommatesFeedCache();
+ invalidateMatchmakerPoolCache();
 
  const targetChannel = await getPrimaryChannel();
  const postLink = buildChannelPostUrl(targetChannel, channelMsgId);
 
- const adminSuccessText = `<b>Profile #${escapeHtml(targetCode)} Approved & Published! / ማስታወቂያ #${escapeHtml(targetCode)} ጸድቆ ተለጥፏል!</b>
+ const adminSuccessText = `<b>Profile #${escapeHtml(liveCode)} Approved & Published! / ማስታወቂያ #${escapeHtml(liveCode)} ጸድቆ ተለጥፏል!</b>
 
 • <b>Channel / ቻናል:</b> <code>${escapeHtml(String(targetChannel))}</code>
 • <b>Channel Post ID / የመልእክት ቁጥር:</b> <code>${channelMsgId || 'N/A'}</code>
@@ -8842,7 +8871,7 @@ ${res.message}
  adminSuccessText,
  [
  ...(postLink ? [[{ text: 'View Channel / በቻናል እይ >', url: postLink }]] : []),
- [{ text: `Close #${targetCode} / ማስታወቂያ ዝጋ`, callback_data: `admin_close:${targetCode}` }],
+ [{ text: `Close #${liveCode} / ማስታወቂያ ዝጋ`, callback_data: `admin_close:${liveCode}` }],
  [{ text: 'Admin Menu / የአድሚን ማውጫ', callback_data: 'admin_menu' }],
  ],
  msgId
@@ -8852,8 +8881,8 @@ ${res.message}
  if (userTgId && userTgId > 0) {
  const userCelebrationMsg = `<b>Congratulations! Your Profile is LIVE on SpaceMatch Addis! / እንኳን ደስ አለዎት! መረጃዎ በስፔስማች አዲስ ላይ ተለጥፏል!</b>
 
-Your anonymous listing (<code>#${targetCode}</code>) has been reviewed and approved by the admin team, and is now broadcasted to the official channel!
-የእርስዎ ሚስጥራዊ መረጃ (<code>#${targetCode}</code>) በአስተዳዳሪው ተረጋግጦ ወደ ዋናው ቻናል ተለጥፏል!
+Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed and approved by the admin team, and is now broadcasted to the official channel!
+የእርስዎ ሚስጥራዊ መረጃ (<code>#${escapeHtml(liveCode)}</code>) በአስተዳዳሪው ተረጋግጦ ወደ ዋናው ቻናል ተለጥፏል!
 <blockquote>When interested roommates tap to connect with you, you will receive an instant notification here to review and accept!
 ፍላጎት ያላቸው የቤት አጋሮች ለመገናኘት ሲጠይቁ፣ ወዲያውኑ እዚህ ማሳወቂያ ይደርሶዎታል!</blockquote>
  `.trim();
@@ -8872,21 +8901,22 @@ Your anonymous listing (<code>#${targetCode}</code>) has been reviewed and appro
 
  // Admin Action: Reject Roommate Profile
  if (callbackData.startsWith('admin_reject_profile:')) {
- const targetCode = callbackData.split(':')[1];
+ const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
  const adminIds = await getAdminIds();
  if (!adminIds.includes(chatId)) {
  await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can reject listings.`);
  return NextResponse.json({ ok: true });
  }
 
- let userTgId: number | null = null;
+ const existingRejectDraft = await getRoommateDraft(targetCode);
+ let userTgId: number | null = existingRejectDraft?.user_telegram_id ? Number(existingRejectDraft.user_telegram_id) : null;
  try {
  const { data: p } = await supabaseAdmin
  .from('profiles')
  .select('telegram_id')
  .ilike('display_code', targetCode)
  .maybeSingle();
- if (p?.telegram_id) userTgId = Number(p.telegram_id);
+ if (!userTgId && p?.telegram_id) userTgId = Number(p.telegram_id);
  } catch {}
 
  await supabaseAdmin
@@ -8895,6 +8925,13 @@ Your anonymous listing (<code>#${targetCode}</code>) has been reviewed and appro
  .ilike('display_code', targetCode);
 
  try {
+ if (existingRejectDraft) {
+ await saveRoommateDraft({
+ ...existingRejectDraft,
+ status: 'rejected',
+ updated_at: new Date().toISOString(),
+ });
+ }
  await supabaseAdmin
  .from('pending_roommate_drafts')
  .update({ status: 'rejected', updated_at: new Date().toISOString() })
@@ -10043,7 +10080,16 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  return NextResponse.json({ ok: true });
  }
 
- const broadcastRes = await broadcastRoommateProfileToChannel(profileId);
+ const seekerCategory: 'seeker' | 'space_available' =
+   draft.listing_category === 'space_available' || Boolean(draft.space_rent) || /^TMPW_|^SPMARWR/i.test(profileId)
+     ? 'space_available'
+     : 'seeker';
+ const hasLiveSeekerCode = isPermanentListingCode(draft.display_code || profileId) && Boolean(draft.channel_message_id);
+ const candidateSeekerCode = hasLiveSeekerCode
+   ? String(draft.display_code || profileId).replace(/^#/, '')
+   : await peekNextSpmarbrCode(seekerCategory);
+
+ const broadcastRes = await broadcastRoommateProfileToChannel(profileId, undefined, candidateSeekerCode);
  invalidateRoommatesFeedCache();
  invalidateMatchmakerPoolCache();
  if (!broadcastRes.success) {
@@ -10059,19 +10105,28 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  return NextResponse.json({ ok: true });
  }
 
+ const liveCode = (broadcastRes.assignedCode || candidateSeekerCode).replace(/^#/, '');
+ await commitSpmarbrCode(liveCode, seekerCategory);
+
+ draft.id = liveCode;
+ draft.display_code = liveCode;
  draft.status = 'approved';
  if (broadcastRes.telegramMessageId) draft.channel_message_id = broadcastRes.telegramMessageId;
  await saveRoommateDraft(draft);
+ if (liveCode.toUpperCase() !== profileId.toUpperCase()) {
+   await deleteRoommateDraft(profileId);
+ }
  try {
- const approveCode = (draft.display_code || profileId).replace(/^#/, '');
- await supabaseAdmin
- .from('profiles')
- .update({
+ const promoPayload = {
+ display_code: liveCode,
  status: 'active',
  onboarding_step: 'completed',
  ...(broadcastRes.telegramMessageId ? { channel_message_id: broadcastRes.telegramMessageId } : {}),
- })
- .ilike('display_code', approveCode);
+ };
+ await supabaseAdmin.from('profiles').update(promoPayload).ilike('display_code', profileId);
+ if (draft.user_telegram_id && Number(draft.user_telegram_id) > 0) {
+ await supabaseAdmin.from('profiles').update(promoPayload).eq('telegram_id', Number(draft.user_telegram_id));
+ }
  if (draft.user_telegram_id) {
  await supabaseAdmin
  .from('roommate_profiles')

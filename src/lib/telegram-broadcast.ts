@@ -8,6 +8,7 @@ export interface BroadcastResult {
   success: boolean;
   message: string;
   telegramMessageId?: number;
+  assignedCode?: string;
 }
 
 /**
@@ -15,7 +16,8 @@ export interface BroadcastResult {
  */
 export async function broadcastRoommateProfileToChannel(
   profileId: string,
-  channelId?: string
+  channelId?: string,
+  overrideDisplayCode?: string
 ): Promise<BroadcastResult> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   const rawBotUsername = process.env.NEXT_PUBLIC_BOT_USERNAME || 'Spacematchaddis_bot';
@@ -406,7 +408,11 @@ export async function broadcastRoommateProfileToChannel(
       ? 'VERIFIED'
       : 'UNVERIFIED';
 
-    const displayCode = profile.display_code || cleanCode || 'SPMARBR';
+    const cleanOverride = overrideDisplayCode ? overrideDisplayCode.trim().replace(/^#/, '') : '';
+    const displayCode = cleanOverride || profile.display_code || cleanCode || 'SPMARBR';
+    if (cleanOverride) {
+      profile.display_code = cleanOverride;
+    }
     const cleanDisplayCode = displayCode.replace(/^#/, '');
     const codeTag = `#${cleanDisplayCode}`;
 
@@ -561,12 +567,24 @@ export async function broadcastRoommateProfileToChannel(
 
     const messageId = data.result?.message_id;
     if (messageId) {
-      if (displayCode) {
+      if (cleanDisplayCode) {
         try {
-          await supabaseAdmin
-            .from('profiles')
-            .update({ channel_message_id: messageId, status: 'active' })
-            .ilike('display_code', displayCode);
+          if (cleanCode && cleanOverride && cleanCode.toUpperCase() !== cleanOverride.toUpperCase()) {
+            await supabaseAdmin
+              .from('profiles')
+              .update({
+                display_code: cleanDisplayCode,
+                channel_message_id: messageId,
+                status: 'active',
+                onboarding_step: 'completed',
+              })
+              .ilike('display_code', cleanCode);
+          } else {
+            await supabaseAdmin
+              .from('profiles')
+              .update({ channel_message_id: messageId, status: 'active', onboarding_step: 'completed' })
+              .ilike('display_code', cleanDisplayCode);
+          }
         } catch {}
 
         if (dbProfile?.user_telegram_id && Number(dbProfile.user_telegram_id) > 0) {
@@ -583,7 +601,12 @@ export async function broadcastRoommateProfileToChannel(
         try {
           await supabaseAdmin
             .from('profiles')
-            .update({ channel_message_id: messageId, status: 'active' })
+            .update({
+              ...(cleanOverride ? { display_code: cleanDisplayCode } : {}),
+              channel_message_id: messageId,
+              status: 'active',
+              onboarding_step: 'completed',
+            })
             .eq('id', cleanCode);
         } catch {}
 
@@ -607,6 +630,7 @@ export async function broadcastRoommateProfileToChannel(
       success: true,
       message: `Successfully broadcasted roommate profile for ${profile.user_name} to channel ${targetChannel}.`,
       telegramMessageId: messageId,
+      assignedCode: cleanDisplayCode,
     };
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);

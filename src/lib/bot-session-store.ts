@@ -748,6 +748,18 @@ export function invalidateRoommateDraftCache(codeOrId?: string): void {
   }
 }
 
+export async function deleteRoommateDraft(codeOrId: string): Promise<void> {
+  const clean = (codeOrId || '').trim().replace(/^#/, '');
+  if (!clean) return;
+  _roommateDraftsCache.delete(clean.toLowerCase());
+  invalidateRoommateDraftCache(clean);
+  try {
+    await supabase.from('pending_roommate_drafts').delete().ilike('id', clean);
+  } catch (err) {
+    console.warn('[deleteRoommateDraft] db delete warning:', err);
+  }
+}
+
 export async function markRoommateDraftClosed(codeOrId: string): Promise<void> {
   const clean = (codeOrId || '').trim().replace(/^#/, '');
   if (!clean) return;
@@ -927,17 +939,146 @@ export async function removeManagedChannel(channelId: string | number): Promise<
 // In-process sequence tracker to prevent collisions within the same instance
 const _lastAllocatedSequence = { seeker: 0, space_available: 0 };
 
+export function isPermanentListingCode(code: string | null | undefined): boolean {
+  const raw = String(code || '').trim().replace(/^#/, '').toUpperCase();
+  return /^SPMAR(?:BR|WR)\d+$/.test(raw);
+}
+
+export function makeTempSubmissionKey(
+  chatId: number,
+  category: 'seeker' | 'space_available' = 'seeker'
+): string {
+  const tag = category === 'space_available' ? 'TMPW' : 'TMPR';
+  const idPart = Math.abs(Math.trunc(chatId || 0)).toString(36).toUpperCase().slice(0, 7) || '0';
+  const randPart = `${Date.now().toString(36).slice(-3)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`.toUpperCase();
+  return `${tag}_${idPart}_${randPart}`;
+}
+
+function extractPublishedSeqNumber(code: unknown, prefix: string): number {
+  const raw = String(code || '').toUpperCase().replace(/^#/, '').trim();
+  if (!raw.startsWith(prefix)) return 0;
+  const numPart = raw.slice(prefix.length);
+  if (!numPart) return 1;
+  if (!/^\d+$/.test(numPart)) return 0;
+  const parsed = parseInt(numPart, 10);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+export interface PeekCodeOptions {
+  readonly minStart?: number;
+}
+
 /**
- * Generates the next sequential listing code.
- * - Roommate Search (Seekers - Roommate Before Room): #SPMARBR5, #SPMARBR6...
- * - Have a Room (Space Available - Roommate With Room): #SPMARWR1, #SPMARWR2...
- * Coordinates across serverless instances via a dedicated bot_sessions sequence sentinel row.
+ * Computes the next sequential listing code (`SPMARBR1`, `SPMARBR2`... or `SPMARWR1`, `SPMARWR2`...)
+ * WITHOUT consuming or persisting the counter. Only previously published listings (those with a live
+ * `channel_message_id`, synthetic admin posts `telegram_id < 0`, `status = 'approved'`, or committed
+ * sequence sentinel) count toward the sequence ceiling, so unfinished/rejected drafts never burn numbers.
  */
-export async function getNextSpmarbrCode(category: 'seeker' | 'space_available' = 'seeker'): Promise<string> {
+export async function peekNextSpmarbrCode(
+  category: 'seeker' | 'space_available' = 'seeker',
+  options: PeekCodeOptions = {}
+): Promise<string> {
   const prefix = category === 'space_available' ? 'SPMARWR' : 'SPMARBR';
-  const minStart = category === 'space_available' ? 1 : 5;
+  const minStart = options.minStart ?? 1;
   const catKey = category === 'space_available' ? 'space_available' : 'seeker';
   const seqSentinelId = category === 'space_available' ? -5000002 : -5000001;
+
+  try {
+    const [{ data: profileCodes }, { data: draftRows }, { data: seqRow }] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('display_code, channel_message_id, telegram_id, status')
+        .ilike('display_code', `%${prefix}%`)
+        .order('created_at', { ascending: false })
+        .limit(200),
+      supabase
+        .from('pending_roommate_drafts')
+        .select('id, status, channel_message_id, fayda_document_url')
+        .ilike('id', `${prefix}%`)
+        .order('created_at', { ascending: false })
+        .limit(200),
+      supabase
+        .from('bot_sessions')
+        .select('draft_data')
+        .eq('telegram_id', seqSentinelId)
+        .maybeSingle(),
+    ]);
+
+    let dbMax = Number(seqRow?.draft_data?.last_seq || 0);
+    for (const p of profileCodes || []) {
+      const hasLivePost = Boolean(p.channel_message_id) || Number(p.telegram_id || 0) < 0;
+      if (!hasLivePost) continue;
+      dbMax = Math.max(dbMax, extractPublishedSeqNumber(p.display_code, prefix));
+    }
+
+    for (const d of draftRows || []) {
+      const meta = typeof d.fayda_document_url === 'string' && d.fayda_document_url.trim().startsWith('{')
+        ? (() => {
+            try { return JSON.parse(d.fayda_document_url); } catch { return null; }
+          })()
+        : null;
+      const isPublished =
+        String(d.status || '').toLowerCase() === 'approved' ||
+        Boolean(d.channel_message_id) ||
+        Boolean(meta?.channel_message_id);
+      if (!isPublished) continue;
+      dbMax = Math.max(dbMax, extractPublishedSeqNumber(meta?.display_code || d.id, prefix));
+    }
+
+    const currentMax = Math.max(dbMax, _lastAllocatedSequence[catKey], minStart - 1);
+    return `${prefix}${currentMax + 1}`;
+  } catch (err) {
+    console.error('[peekNextSpmarbrCode] error peeking code:', err);
+    const fallbackMax = Math.max(_lastAllocatedSequence[catKey], minStart - 1);
+    return `${prefix}${fallbackMax + 1}`;
+  }
+}
+
+/**
+ * Permanently commits a sequential listing code AFTER channel broadcast/publish succeeds.
+ */
+export async function commitSpmarbrCode(
+  code: string,
+  category: 'seeker' | 'space_available' = 'seeker'
+): Promise<void> {
+  const prefix = category === 'space_available' ? 'SPMARWR' : 'SPMARBR';
+  const catKey = category === 'space_available' ? 'space_available' : 'seeker';
+  const seqSentinelId = category === 'space_available' ? -5000002 : -5000001;
+  const seqNum = extractPublishedSeqNumber(code, prefix);
+  if (seqNum <= 0) return;
+
+  _lastAllocatedSequence[catKey] = Math.max(_lastAllocatedSequence[catKey], seqNum);
+
+  try {
+    const { data: seqRow } = await supabase
+      .from('bot_sessions')
+      .select('draft_data')
+      .eq('telegram_id', seqSentinelId)
+      .maybeSingle();
+    const prevSeq = Number(seqRow?.draft_data?.last_seq || 0);
+    const finalSeq = Math.max(prevSeq, seqNum);
+    _lastAllocatedSequence[catKey] = Math.max(_lastAllocatedSequence[catKey], finalSeq);
+
+    await supabase.from('bot_sessions').upsert(
+      {
+        telegram_id: seqSentinelId,
+        step: `seq_${catKey}`,
+        draft_data: { last_seq: finalSeq },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'telegram_id' }
+    );
+  } catch (err) {
+    console.warn('[commitSpmarbrCode] sentinel upsert warning:', err);
+  }
+}
+
+/**
+ * Allocates and immediately commits the next sequential listing code
+ * (intended only for already-approved/immediate creation paths).
+ */
+export async function getNextSpmarbrCode(category: 'seeker' | 'space_available' = 'seeker'): Promise<string> {
+  const catKey = category === 'space_available' ? 'space_available' : 'seeker';
   const lockKey = `seq_alloc:${catKey}`;
 
   let acquired = await acquireActionLock(lockKey, 5000);
@@ -950,67 +1091,9 @@ export async function getNextSpmarbrCode(category: 'seeker' | 'space_available' 
   }
 
   try {
-    const [{ data: profileCodes }, { data: draftIds }, { data: seqRow }] = await Promise.all([
-      supabase
-        .from('profiles')
-        .select('display_code')
-        .ilike('display_code', `%${prefix}%`)
-        .order('created_at', { ascending: false })
-        .limit(200),
-      supabase
-        .from('pending_roommate_drafts')
-        .select('id')
-        .ilike('id', `${prefix}%`)
-        .order('created_at', { ascending: false })
-        .limit(200),
-      supabase
-        .from('bot_sessions')
-        .select('draft_data')
-        .eq('telegram_id', seqSentinelId)
-        .maybeSingle(),
-    ]);
-
-    let dbMax = Number(seqRow?.draft_data?.last_seq || 0);
-    const scanCodes = [
-      ...(profileCodes || []).map((r: any) => r.display_code),
-      ...(draftIds || []).map((r: any) => r.id),
-    ];
-    for (const code of scanCodes) {
-      const raw = String(code || '').toUpperCase().replace(/^#/, '').trim();
-      if (raw.startsWith(prefix)) {
-        const numPart = raw.replace(prefix, '');
-        if (numPart === '') {
-          dbMax = Math.max(dbMax, 1);
-        } else {
-          const parsed = parseInt(numPart, 10);
-          if (!isNaN(parsed)) dbMax = Math.max(dbMax, parsed);
-        }
-      }
-    }
-
-    const currentMax = Math.max(dbMax, _lastAllocatedSequence[catKey], minStart - 1);
-    const nextNum = currentMax + 1;
-    _lastAllocatedSequence[catKey] = nextNum;
-
-    try {
-      await supabase.from('bot_sessions').upsert(
-        {
-          telegram_id: seqSentinelId,
-          step: `seq_${catKey}`,
-          draft_data: { last_seq: nextNum },
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'telegram_id' }
-      );
-    } catch {}
-
-    return `${prefix}${nextNum}`;
-  } catch (err) {
-    console.error('[getNextSpmarbrCode] error generating code:', err);
-    const fallbackMax = Math.max(_lastAllocatedSequence[catKey], minStart - 1);
-    const fallbackNum = fallbackMax + 1;
-    _lastAllocatedSequence[catKey] = fallbackNum;
-    return `${prefix}${fallbackNum}`;
+    const nextCode = await peekNextSpmarbrCode(category, { minStart: 1 });
+    await commitSpmarbrCode(nextCode, category);
+    return nextCode;
   } finally {
     if (acquired) {
       await releaseActionLock(lockKey);

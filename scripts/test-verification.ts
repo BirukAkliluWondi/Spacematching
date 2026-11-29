@@ -19,6 +19,7 @@ import {
   formatJobSelections,
 } from '../src/lib/occupation';
 import { summarizeOrdersFinancials, extractNormalizedLongNumbers } from '../src/lib/admin-ai';
+import { isPermanentListingCode, makeTempSubmissionKey } from '../src/lib/bot-session-store';
 
 console.log('--- Testing Verhoeff Checksum & Generation ---');
 // Generate a valid Verhoeff 16-digit number
@@ -241,5 +242,26 @@ if (extractedNums.includes('2026112905') || extractedNums.length !== 2 || !extra
   throw new Error(`extractNormalizedLongNumbers timestamp strip mismatch: ${JSON.stringify(extractedNums)}`);
 }
 console.log('Admin AI financial summary aggregation checks passed! ✅');
+
+console.log('\n--- Testing Display Code Rules & Temp Draft Keys ---');
+if (!isPermanentListingCode('SPMARBR1') || !isPermanentListingCode('#SPMARWR2')) {
+  throw new Error('Expected SPMARBR1 and #SPMARWR2 to be recognized as permanent listing codes');
+}
+for (const tmp of ['TMPR_123_AB', 'TMPW_999_XY', 'MEM_6530485694', 'RM101', 'PENDING', '']) {
+  if (isPermanentListingCode(tmp)) {
+    throw new Error(`Did not expect "${tmp}" to be treated as permanent listing code`);
+  }
+}
+const tmpKeySeeker = makeTempSubmissionKey(6793765570, 'seeker');
+const tmpKeySpace = makeTempSubmissionKey(6793765570, 'space_available');
+if (
+  !tmpKeySeeker.startsWith('TMPR_') ||
+  !tmpKeySpace.startsWith('TMPW_') ||
+  Buffer.byteLength(`admin_approve_profile:${tmpKeySeeker}`, 'utf8') > 64 ||
+  Buffer.byteLength(`admin_approve_profile:${tmpKeySpace}`, 'utf8') > 64
+) {
+  throw new Error(`Temp submission key invalid or >64B callback: ${tmpKeySeeker} / ${tmpKeySpace}`);
+}
+console.log('Display code rules & temp submission key checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');
