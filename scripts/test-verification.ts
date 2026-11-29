@@ -9,6 +9,11 @@ import {
   locationsOverlap,
   normalizeLocationForHashtag,
 } from '../src/lib/locations';
+import {
+  OCCUPATION_PRESETS,
+  TYPE_CUSTOM_JOB_BUTTON_LABEL,
+  validateCustomJobInput,
+} from '../src/lib/occupation';
 
 console.log('--- Testing Verhoeff Checksum & Generation ---');
 // Generate a valid Verhoeff 16-digit number
@@ -152,5 +157,37 @@ if (normalizeLocationForHashtag('22 (Haya Hulet)') !== 'HayaHulet') throw new Er
 if (normalizeLocationForHashtag('Bole Medhanialem') !== 'BoleMedhanialem') throw new Error('Expected hashtag BoleMedhanialem!');
 if (normalizeLocationForHashtag('አያት') !== 'Ayat') throw new Error('Expected hashtag Ayat!');
 console.log('79-neighborhood catalog, smart search & alias checks passed! ✅');
+
+console.log('\n--- Testing Occupation Presets & Custom Job Input Validator ---');
+if (OCCUPATION_PRESETS.length !== 3) {
+  throw new Error(`Expected 3 occupation presets, got ${OCCUPATION_PRESETS.length}`);
+}
+for (const preset of OCCUPATION_PRESETS) {
+  if (preset.label.length > 32) {
+    throw new Error(`Occupation preset label exceeds 32 chars: ${preset.label}`);
+  }
+}
+if (TYPE_CUSTOM_JOB_BUTTON_LABEL.length > 32) {
+  throw new Error(`Custom job button label exceeds 32 chars: ${TYPE_CUSTOM_JOB_BUTTON_LABEL}`);
+}
+const jobEng = validateCustomJobInput('Software Engineer');
+if (!jobEng.valid || jobEng.value !== 'Software Engineer') {
+  throw new Error(`Expected Software Engineer valid, got ${JSON.stringify(jobEng)}`);
+}
+const jobAmh = validateCustomJobInput('አካውንታንት');
+if (!jobAmh.valid || jobAmh.value !== 'አካውንታንት') {
+  throw new Error(`Expected Amharic occupation valid, got ${JSON.stringify(jobAmh)}`);
+}
+const jobPipe = validateCustomJobInput('Frontend | Backend Developer');
+if (!jobPipe.valid || jobPipe.value !== 'Frontend / Backend Developer') {
+  throw new Error(`Expected pipe sanitization to "/", got ${JSON.stringify(jobPipe)}`);
+}
+for (const badJob of ['/start', 'https://t.me/spam', '@myhandle', '0912345678', '12345', 'a', 'X'.repeat(61)]) {
+  const badRes = validateCustomJobInput(badJob);
+  if (badRes.valid) {
+    throw new Error(`Expected "${badJob}" to be rejected, got ${JSON.stringify(badRes)}`);
+  }
+}
+console.log('Occupation preset & custom text validation checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

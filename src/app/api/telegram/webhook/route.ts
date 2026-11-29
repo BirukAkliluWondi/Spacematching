@@ -91,6 +91,11 @@ import {
 } from '@/lib/bot/onboarding';
 import { persistFaydaVerification } from '@/lib/fayda-verification';
 import {
+  OCCUPATION_PRESETS,
+  TYPE_CUSTOM_JOB_BUTTON_LABEL,
+  validateCustomJobInput,
+} from '@/lib/occupation';
+import {
  verifyFaydaPhotoUpload,
  extractMediaFileFromMessage,
  downloadTelegramFile,
@@ -2039,7 +2044,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  };
 
 
- // Step 4: Job / Occupation (Text Input)
+ // Step 4: Job / Occupation (Quick Presets + Custom Free-Text Input)
  const sendDynamicCardStep4Job = async (
     chatId: number,
     draft: Record<string, any>,
@@ -2049,25 +2054,56 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     const activeMsgId = messageIdToEdit || draft.card_msg_id;
     const lang = getLanguage(draft, chatId);
 
-    await saveSession({
-      telegram_id: chatId,
-      step: 'dyn_card_job',
-      draft_data: { ...draft, lang, card_msg_id: activeMsgId },
-      updated_at: new Date().toISOString(),
-    });
-
-    const promptText = '<b>Your Occupation / ሙያ</b>\n\n<blockquote>Enter your occupation (e.g. Accountant):\nየስራ ሁኔታዎን ወይም ሙያዎን ያስገቡ:</blockquote>';
+    const promptText =
+      '<b>Your Occupation / ሙያዎ</b>\n\n<blockquote>Tap an option below or type your job title (e.g. Software Engineer, Accountant, Nurse):\nከታች ይምረጡ ወይም ሙያዎን በጽሁፍ ያስገቡ (ምሳሌ: አካውንታንት):</blockquote>';
     const errBlock = errorMsg ? (/</.test(errorMsg) ? errorMsg : `<b>${escapeHtml(errorMsg)}</b>`) : '';
     const text = `${errBlock ? `${errBlock}\n\n` : ''}${promptText}`.trim();
 
  const inlineKeyboard = [
+ ...OCCUPATION_PRESETS.map((preset) => [
+ { text: preset.label, callback_data: `dyn_set_job:${preset.value}` },
+ ]),
+ [{ text: TYPE_CUSTOM_JOB_BUTTON_LABEL, callback_data: 'dyn_job_custom' }],
  [
  { text: 'Back / ተመለስ', callback_data: 'dyn_back_to_gender' },
  { text: 'Cancel / ሰርዝ', callback_data: 'nav_start' },
  ],
  ];
 
- await sendOrEditCard(chatId, text, inlineKeyboard, activeMsgId);
+ const newMsgId = await sendOrEditCard(chatId, text, inlineKeyboard, activeMsgId);
+ await saveSession({
+ telegram_id: chatId,
+ step: 'dyn_card_job',
+ draft_data: { ...draft, lang, card_msg_id: newMsgId || activeMsgId },
+ updated_at: new Date().toISOString(),
+ });
+ };
+
+ const sendDynamicCardStep4JobCustom = async (
+    chatId: number,
+    draft: Record<string, any>,
+    messageIdToEdit?: number,
+    errorMsg?: string
+  ) => {
+    const activeMsgId = messageIdToEdit || draft.card_msg_id;
+    const lang = getLanguage(draft, chatId);
+    const promptText =
+      '<b>Type Your Occupation / ሙያዎን ይጻፉ</b>\n\n<blockquote>Write your job title or profession now (e.g. <code>Software Engineer</code>, <code>Nurse</code>, <code>Accountant</code>, <code>አካውንታንት</code>):\nሙያዎን ወይም የስራ መጠሪያዎን አሁን ይጻፉ:</blockquote>';
+    const errBlock = errorMsg ? (/</.test(errorMsg) ? errorMsg : `<b>${escapeHtml(errorMsg)}</b>`) : '';
+    const text = `${errBlock ? `${errBlock}\n\n` : ''}${promptText}`.trim();
+
+ const inlineKeyboard = [
+ [{ text: '← Back / ተመለስ', callback_data: 'dyn_back_to_job' }],
+ [{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }],
+ ];
+
+ const newMsgId = await sendOrEditCard(chatId, text, inlineKeyboard, activeMsgId);
+ await saveSession({
+ telegram_id: chatId,
+ step: 'dyn_card_job_custom',
+ draft_data: { ...draft, lang, card_msg_id: newMsgId || activeMsgId },
+ updated_at: new Date().toISOString(),
+ });
  };
 
  // Dedicated Interstitial Transition Card (Personal Profile -> Roommate Preferences)
@@ -5721,14 +5757,13 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
   ) => {
     const lang = getLanguage(currentDraft, chatId);
     const header = errorMessage ? `<b>${errorMessage}</b>\n\n` : '';
-    const text = `${header}<b>Your Occupation / ሙያዎ</b>\n\n<blockquote>Type your occupation (e.g. Accountant, Engineer, Student) or tap a quick option below:\nሙያዎን ወይም የስራ ሁኔታዎን ይጻፉ ወይም ከታች ይምረጡ:</blockquote>`;
+    const text = `${header}<b>Your Occupation / ሙያዎ</b>\n\n<blockquote>Type your occupation (e.g. Accountant, Engineer, Nurse) or tap a quick option below:\nሙያዎን ወይም የስራ ሁኔታዎን ይጻፉ ወይም ከታች ይምረጡ:</blockquote>`;
 
  const keyboard = [
- [{ text: 'Student / ተማሪ', callback_data: 'match_set_job:Student' }],
- [{ text: 'Employed / ተቀጣሪ', callback_data: 'match_set_job:Employed' }],
- [
- { text: 'Self-Employed / የግል ስራ', callback_data: 'match_set_job:Self-Employed' },
- ],
+ ...OCCUPATION_PRESETS.map((preset) => [
+ { text: preset.label, callback_data: `match_set_job:${preset.value}` },
+ ]),
+ [{ text: TYPE_CUSTOM_JOB_BUTTON_LABEL, callback_data: 'match_job_custom' }],
  [{ text: 'Back to Age / ወደ ዕድሜ ተመለስ', callback_data: 'match_goto_age' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
  ];
@@ -5740,6 +5775,33 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  await saveSession({
  telegram_id: chatId,
  step: 'awaiting_match_job',
+ draft_data: { ...currentDraft, lang },
+ updated_at: new Date().toISOString(),
+ });
+ };
+
+ const sendMatchmakerJobCustomStep = async (
+    chatId: number,
+    currentDraft: Record<string, any> = {},
+    messageIdToEdit?: number,
+    errorMessage?: string
+  ) => {
+    const lang = getLanguage(currentDraft, chatId);
+    const header = errorMessage ? `<b>${errorMessage}</b>\n\n` : '';
+    const text = `${header}<b>Type Your Occupation / ሙያዎን ይጻፉ</b>\n\n<blockquote>Write your job title or profession now (e.g. <code>Software Engineer</code>, <code>Nurse</code>, <code>Accountant</code>, <code>አካውንታንት</code>):\nሙያዎን ወይም የስራ መጠሪያዎን አሁን ይጻፉ:</blockquote>`;
+
+ const keyboard = [
+ [{ text: '← Back / ተመለስ', callback_data: 'match_goto_job' }],
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ ];
+
+ const targetMsgId = messageIdToEdit || currentDraft.card_msg_id;
+ const activeMsgId = await sendOrEditCard(chatId, text, keyboard, targetMsgId);
+ if (activeMsgId) currentDraft.card_msg_id = activeMsgId;
+
+ await saveSession({
+ telegram_id: chatId,
+ step: 'awaiting_match_job_custom',
  draft_data: { ...currentDraft, lang },
  updated_at: new Date().toISOString(),
  });
@@ -8443,6 +8505,21 @@ ${res.message}
  return NextResponse.json({ ok: true });
  }
 
+ if (callbackData === 'dyn_job_custom') {
+ const session = getSession(chatId);
+ await sendDynamicCardStep4JobCustom(chatId, session.draft_data, msgId);
+ return NextResponse.json({ ok: true });
+ }
+
+ if (callbackData.startsWith('dyn_set_job:')) {
+ const jobVal = callbackData.split(':').slice(1).join(':').trim();
+ const session = getSession(chatId);
+ const lang = getLanguage(session.draft_data, chatId);
+ const updatedDraft = { ...session.draft_data, job: jobVal, lang };
+ await routeNextMissingSeekerStep(chatId, updatedDraft, msgId, callback.from);
+ return NextResponse.json({ ok: true });
+ }
+
  if (callbackData === 'dyn_card_to_preferences') {
  const session = getSession(chatId);
  const updatedDraft: Record<string, any> = { ...session.draft_data, interstitial_seen: true };
@@ -9407,6 +9484,12 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  if (callbackData === 'match_goto_job') {
  const session = getSession(chatId);
  await sendMatchmakerJobStep(chatId, session.draft_data, msgId);
+ return NextResponse.json({ ok: true });
+ }
+
+ if (callbackData === 'match_job_custom') {
+ const session = getSession(chatId);
+ await sendMatchmakerJobCustomStep(chatId, session.draft_data, msgId);
  return NextResponse.json({ ok: true });
  }
 
@@ -13192,26 +13275,24 @@ All administrators of this channel can now use bot admin features, and approved 
  return NextResponse.json({ ok: true });
  }
 
- // Step 4 Text Input: Job / Occupation
- if (session.step === 'dyn_card_job') {
+ // Step 4 Text Input: Job / Occupation (from preset card directly OR Type My Job card)
+ if (session.step === 'dyn_card_job' || session.step === 'dyn_card_job_custom') {
  if (update.message?.message_id) {
  sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
  }
  const activeMsgId = session.draft_data?.card_msg_id;
  const lang = getLanguage(session.draft_data, chatId);
- const isAm = lang === 'am';
- const jobVal = text.trim();
- if (!jobVal || jobVal.length < 2 || jobVal.length > 80) {
- await sendDynamicCardStep4Job(
- chatId,
- session.draft_data,
- activeMsgId,
- 'Please enter a valid job or occupation (e.g. Software Engineer, Accountant, Student) / የስራ ሁኔታዎን ወይም ሙያዎን በአጭሩ ይጻፉ (ምሳሌ: አካውንታንት):'
- );
+ const validated = validateCustomJobInput(text);
+ if (!validated.valid) {
+ if (session.step === 'dyn_card_job_custom') {
+ await sendDynamicCardStep4JobCustom(chatId, session.draft_data, activeMsgId, validated.error);
+ } else {
+ await sendDynamicCardStep4Job(chatId, session.draft_data, activeMsgId, validated.error);
+ }
  return NextResponse.json({ ok: true });
  }
 
- const updatedDraft = { ...session.draft_data, job: jobVal, lang };
+ const updatedDraft = { ...session.draft_data, job: validated.value, lang };
  await routeNextMissingSeekerStep(chatId, updatedDraft, activeMsgId, update.message?.from);
  return NextResponse.json({ ok: true });
  }
@@ -13665,25 +13746,25 @@ All administrators of this channel can now use bot admin features, and approved 
  return NextResponse.json({ ok: true });
  }
 
- // Matchmaker Wizard: Job / Occupation Text Input
- if (session.step === 'awaiting_match_job') {
+ // Matchmaker Wizard: Job / Occupation Text Input (preset card OR Type My Job prompt)
+ if (session.step === 'awaiting_match_job' || session.step === 'awaiting_match_job_custom') {
  if (update.message?.message_id) {
  sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
  }
  const targetMsgId = session.draft_data.card_msg_id;
  const lang = getLanguage(session.draft_data, chatId);
- const jobVal = text.trim();
- if (!jobVal || jobVal.length < 2 || jobVal.length > 80) {
- await sendMatchmakerJobStep(
- chatId,
- session.draft_data,
- targetMsgId,
- '<b>Please enter a valid occupation (e.g. Accountant, Engineer, Student): / እባክዎ ትክክለኛ ሙያዎን ወይም የስራ ሁኔታዎን ይጻፉ:</b>'
- );
+ const validated = validateCustomJobInput(text);
+ if (!validated.valid) {
+ const errHtml = escapeHtml(validated.error);
+ if (session.step === 'awaiting_match_job_custom') {
+ await sendMatchmakerJobCustomStep(chatId, session.draft_data, targetMsgId, errHtml);
+ } else {
+ await sendMatchmakerJobStep(chatId, session.draft_data, targetMsgId, errHtml);
+ }
  return NextResponse.json({ ok: true });
  }
 
- const updatedDraft = { ...session.draft_data, job: jobVal, lang };
+ const updatedDraft = { ...session.draft_data, job: validated.value, lang };
  await sendMatchmakerPrefGenderStep(chatId, updatedDraft, targetMsgId);
  return NextResponse.json({ ok: true });
  }
