@@ -13,6 +13,10 @@ import {
   OCCUPATION_PRESETS,
   TYPE_CUSTOM_JOB_BUTTON_LABEL,
   validateCustomJobInput,
+  toggleJobSelection,
+  addCustomJobsToList,
+  parseJobSelections,
+  formatJobSelections,
 } from '../src/lib/occupation';
 import { summarizeOrdersFinancials, extractNormalizedLongNumbers } from '../src/lib/admin-ai';
 
@@ -164,12 +168,28 @@ if (OCCUPATION_PRESETS.length !== 3) {
   throw new Error(`Expected 3 occupation presets, got ${OCCUPATION_PRESETS.length}`);
 }
 for (const preset of OCCUPATION_PRESETS) {
-  if (preset.label.length > 32) {
-    throw new Error(`Occupation preset label exceeds 32 chars: ${preset.label}`);
+  if (`✅ ${preset.label}`.length > 32) {
+    throw new Error(`Toggled occupation preset label exceeds 32 chars: ✅ ${preset.label}`);
   }
 }
 if (TYPE_CUSTOM_JOB_BUTTON_LABEL.length > 32) {
   throw new Error(`Custom job button label exceeds 32 chars: ${TYPE_CUSTOM_JOB_BUTTON_LABEL}`);
+}
+const toggledBoth = toggleJobSelection(toggleJobSelection([], 'Student'), 'Employed');
+if (formatJobSelections(toggledBoth) !== 'Student, Employed') {
+  throw new Error(`Expected Student, Employed, got ${JSON.stringify(toggledBoth)}`);
+}
+const toggledUntoggle = toggleJobSelection(toggledBoth, 'student');
+if (toggledUntoggle.length !== 1 || toggledUntoggle[0] !== 'Employed') {
+  throw new Error(`Expected case-insensitive untoggle leaving Employed, got ${JSON.stringify(toggledUntoggle)}`);
+}
+const mergedJobs = addCustomJobsToList('Software Engineer, Accountant', ['Student']);
+if (!mergedJobs.valid || formatJobSelections(mergedJobs.merged) !== 'Student, Software Engineer, Accountant') {
+  throw new Error(`Expected Student + custom jobs merge, got ${JSON.stringify(mergedJobs)}`);
+}
+const reparsed = parseJobSelections(undefined, 'Student, Employed, Software Engineer');
+if (reparsed.length !== 3 || reparsed[0] !== 'Student' || reparsed[1] !== 'Employed') {
+  throw new Error(`Expected parseJobSelections round-trip, got ${JSON.stringify(reparsed)}`);
 }
 const jobEng = validateCustomJobInput('Software Engineer');
 if (!jobEng.valid || jobEng.value !== 'Software Engineer') {

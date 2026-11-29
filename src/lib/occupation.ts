@@ -9,7 +9,7 @@ export const OCCUPATION_PRESETS: readonly OccupationPreset[] = [
   { label: 'Self-Employed / የግል ስራ', value: 'Self-Employed' },
 ] as const;
 
-export const TYPE_CUSTOM_JOB_BUTTON_LABEL = '✏️ Type My Job / ሙያዬን ልጻፍ';
+export const TYPE_CUSTOM_JOB_BUTTON_LABEL = '✏️ Add Custom Job / ሌላ ሙያ ጨምር';
 
 export type ValidatedJobResult =
   | { valid: true; value: string }
@@ -77,4 +77,105 @@ export function validateCustomJobInput(rawText: string): ValidatedJobResult {
   }
 
   return { valid: true, value: sanitized };
+}
+
+/**
+ * Parses previously saved `draft.jobs` (array) or `draft.job` (comma-separated string)
+ * into a deduplicated list of occupations.
+ */
+export function parseJobSelections(rawJobs: unknown, fallbackJob?: unknown): string[] {
+  const candidates: string[] = [];
+  if (Array.isArray(rawJobs)) {
+    for (const item of rawJobs) {
+      if (typeof item === 'string' && item.trim()) candidates.push(item.trim());
+    }
+  } else if (typeof rawJobs === 'string' && rawJobs.trim()) {
+    for (const part of rawJobs.split(/[,;\n]+/)) {
+      if (part.trim()) candidates.push(part.trim());
+    }
+  }
+  if (candidates.length === 0 && typeof fallbackJob === 'string' && fallbackJob.trim()) {
+    for (const part of fallbackJob.split(/[,;\n]+/)) {
+      if (part.trim()) candidates.push(part.trim());
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const item of candidates) {
+    const clean = item.replace(/\|+/g, ' / ').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(clean);
+    }
+  }
+  return unique.slice(0, 5);
+}
+
+/**
+ * Toggles a preset or custom occupation in/out of the selected list (max 5).
+ */
+export function toggleJobSelection(existing: string[], value: string, maxItems = 5): string[] {
+  const clean = String(value || '').trim();
+  if (!clean) return [...existing];
+  const targetKey = clean.toLowerCase();
+  const idx = existing.findIndex((item) => item.trim().toLowerCase() === targetKey);
+  if (idx >= 0) {
+    return existing.filter((_, i) => i !== idx);
+  }
+  if (existing.length >= maxItems) {
+    return [...existing.slice(0, maxItems - 1), clean];
+  }
+  return [...existing, clean];
+}
+
+/**
+ * Parses comma- or newline-separated user text into validated occupation items and merges into `existing`.
+ */
+export function addCustomJobsToList(
+  rawText: string,
+  existing: string[] = [],
+  maxItems = 5
+): { valid: true; added: string[]; merged: string[] } | { valid: false; error: string } {
+  const parts = String(rawText || '')
+    .split(/[,;\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) {
+    return validateCustomJobInput(rawText) as { valid: false; error: string };
+  }
+
+  const validatedParts: string[] = [];
+  for (const part of parts) {
+    const check = validateCustomJobInput(part);
+    if (!check.valid) return check;
+    validatedParts.push(check.value);
+  }
+
+  const seen = new Set(existing.map((e) => e.trim().toLowerCase()));
+  const merged = [...existing];
+  const added: string[] = [];
+  for (const val of validatedParts) {
+    if (merged.length >= maxItems) break;
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(val);
+      added.push(val);
+    }
+  }
+  return { valid: true, added, merged };
+}
+
+/**
+ * Formats selected occupations for downstream display & DB storage (`profiles.job`, `Job: ...` traits).
+ */
+export function formatJobSelections(jobs: string[]): string {
+  return jobs
+    .map((j) => j.replace(/\|+/g, ' / ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(', ');
 }
