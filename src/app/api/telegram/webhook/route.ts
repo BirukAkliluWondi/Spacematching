@@ -10200,7 +10200,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  }, true);
  await sendOrEditCard(
  chatId,
- `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about any user, previous post (e.g. <code>#SPMARBR6</code>), match status, payment order, or live stats.</blockquote>`,
+ `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about revenue &amp; financial data, how many users have paid, any user, previous post (e.g. <code>#SPMARBR6</code>), match status, payment order, or live stats.</blockquote>`,
  [[{ text: 'Exit AI Chat', callback_data: 'admin_menu' }]],
  msgId
  );
@@ -11768,7 +11768,7 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  }, true);
  await sendTelegram('sendMessage', {
  chat_id: chatId,
- text: `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about users, previous posts (e.g. <code>#SPMARBR6</code>), matches, payments, or stats.</blockquote>`,
+ text: `<b>SpaceMatch Admin AI Copilot (Read-Only DB)</b>\n\n<blockquote>Send any question about revenue &amp; financial data, how many users have paid, users, previous posts (e.g. <code>#SPMARBR6</code>), matches, payments, or stats.</blockquote>`,
  parse_mode: 'HTML',
  reply_markup: {
  inline_keyboard: [[{ text: 'Exit AI Chat', callback_data: 'nav_start' }]],

@@ -1335,8 +1335,8 @@ export default function AdminPage() {
  <div className="flex flex-wrap gap-2">
  {[
  'Show full timeline for #SPMARBR6 and all its previous posts',
+ 'Give me revenue, financial data, and who has paid',
  'List all pending approval posts',
- 'Summarize platform stats and completed revenue',
  'Show recent declined matches',
  ].map((sample) => (
  <button

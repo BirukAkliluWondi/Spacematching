@@ -14,6 +14,7 @@ import {
   TYPE_CUSTOM_JOB_BUTTON_LABEL,
   validateCustomJobInput,
 } from '../src/lib/occupation';
+import { summarizeOrdersFinancials, extractNormalizedLongNumbers } from '../src/lib/admin-ai';
 
 console.log('--- Testing Verhoeff Checksum & Generation ---');
 // Generate a valid Verhoeff 16-digit number
@@ -189,5 +190,36 @@ for (const badJob of ['/start', 'https://t.me/spam', '@myhandle', '0912345678', 
   }
 }
 console.log('Occupation preset & custom text validation checks passed! ✅');
+
+console.log('\n--- Testing Admin AI Financial Summary Aggregation ---');
+const nowIso = new Date().toISOString();
+const fortyDaysAgoIso = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+const hundredDaysAgoIso = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000).toISOString();
+const finSummary = summarizeOrdersFinancials([
+  { buyer_telegram_id: 1111111, amount: 100, payment_status: 'completed', order_type: 'membership_pass', transaction_reference: 'DKT8STKR7C', verified_at: nowIso, created_at: nowIso },
+  { buyer_telegram_id: 1111111, amount: 100, payment_status: 'completed', order_type: 'membership_pass', transaction_reference: 'FT260123ABC', verified_at: fortyDaysAgoIso, created_at: fortyDaysAgoIso },
+  { buyer_telegram_id: 2222222, amount: 100, payment_status: 'completed', order_type: 'membership_pass', transaction_reference: 'TX998877', verified_at: hundredDaysAgoIso, created_at: hundredDaysAgoIso },
+  { buyer_telegram_id: 3333333, amount: 100, payment_status: 'pending', order_type: 'membership_pass', transaction_reference: 'DTS112233', created_at: nowIso },
+]);
+if (
+  finSummary.total_revenue_etb !== 300 ||
+  finSummary.revenue_today_eat_etb !== 100 ||
+  finSummary.revenue_last_30_days_etb !== 100 ||
+  finSummary.unique_paid_users_count !== 2 ||
+  finSummary.active_3month_passes_count !== 1 ||
+  finSummary.completed_orders_count !== 3 ||
+  finSummary.pending_orders_count !== 1 ||
+  finSummary.pending_amount_etb !== 100 ||
+  finSummary.by_payment_method['Telebirr']?.orders !== 1 ||
+  finSummary.by_payment_method['CBE']?.orders !== 1 ||
+  finSummary.by_payment_method['Bank of Abyssinia']?.orders !== 1
+) {
+  throw new Error(`Financial aggregation mismatch: ${JSON.stringify(finSummary)}`);
+}
+const extractedNums = extractNormalizedLongNumbers('Paid on 2026-11-29 05:03:15 UTC by ID 6793765570 (0914711307)');
+if (extractedNums.includes('2026112905') || extractedNums.length !== 2 || !extractedNums.includes('6793765570') || !extractedNums.includes('0914711307')) {
+  throw new Error(`extractNormalizedLongNumbers timestamp strip mismatch: ${JSON.stringify(extractedNums)}`);
+}
+console.log('Admin AI financial summary aggregation checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');
