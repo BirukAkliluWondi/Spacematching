@@ -3,7 +3,12 @@ import { parseBudgetRangeInput } from '../src/lib/telegram';
 import {
   ALL_ADDIS_NEIGHBORHOODS,
   TOP_10_ADDIS_PRESETS,
+  buildLocationGridRows,
+  clampAreaPage,
+  getAreaPageItems,
+  getTotalAreaPages,
   parseCustomLocationsInput,
+  parseLocationPageCallback,
   resolveTypedLocationInput,
   resolveNeighborhoodSearch,
   locationsOverlap,
@@ -263,5 +268,115 @@ if (
   throw new Error(`Temp submission key invalid or >64B callback: ${tmpKeySeeker} / ${tmpKeySpace}`);
 }
 console.log('Display code rules & temp submission key checks passed! ✅');
+
+console.log('\n--- Testing 79-Area Pagination & Inline Keyboard Grid ---');
+const totalAreaPages = getTotalAreaPages();
+if (totalAreaPages !== 7) {
+  throw new Error(`Expected 7 total area pages, got ${totalAreaPages}`);
+}
+if (
+  clampAreaPage(-5) !== 0 ||
+  clampAreaPage('not-a-num') !== 0 ||
+  clampAreaPage(3) !== 3 ||
+  clampAreaPage(99) !== 6 ||
+  parseLocationPageCallback('match_sub_page:4') !== 4 ||
+  parseLocationPageCallback('seeker_sub_page:99') !== 6
+) {
+  throw new Error('clampAreaPage / parseLocationPageCallback bounds check failed');
+}
+
+const page0Info = getAreaPageItems(0);
+if (!page0Info.isTopPresetsPage || page0Info.items.length !== 10 || page0Info.items[0] !== 'Bole') {
+  throw new Error(`Page 0 expected Top-10 presets, got: ${JSON.stringify(page0Info)}`);
+}
+
+const allPagedAreas: string[] = [...page0Info.items];
+const extraAzCollected: string[] = [];
+for (let p = 1; p < totalAreaPages; p++) {
+  const info = getAreaPageItems(p);
+  if (info.isTopPresetsPage || info.items.length === 0 || info.items.length > 12) {
+    throw new Error(`Invalid extra page ${p}: ${JSON.stringify(info)}`);
+  }
+  allPagedAreas.push(...info.items);
+  extraAzCollected.push(...info.items);
+}
+if (allPagedAreas.length !== 79 || new Set(allPagedAreas).size !== 79) {
+  throw new Error(`Paged areas must cover all 79 unique neighborhoods, got ${allPagedAreas.length} (${new Set(allPagedAreas).size} unique)`);
+}
+for (let i = 1; i < extraAzCollected.length; i++) {
+  if (extraAzCollected[i - 1].localeCompare(extraAzCollected[i], 'en') > 0) {
+    throw new Error(`Expected A-Z sort on pages 2-7, found "${extraAzCollected[i - 1]}" before "${extraAzCollected[i]}"`);
+  }
+}
+
+const gridPage0 = buildLocationGridRows({
+  selectedList: ['Gerji'],
+  page: 0,
+  togglePrefix: 'match_toggle_sub',
+  pagePrefix: 'match_sub_page',
+  otherCallback: 'match_sub_other',
+  selectAllCallback: 'match_select_all_subs',
+  clearCustomCallback: 'match_sub_clear_custom',
+});
+const flatPage0 = gridPage0.flat();
+if (
+  !flatPage0.some((b) => b.text === 'Next (All 79) ➡️' && b.callback_data === 'match_sub_page:1') ||
+  !flatPage0.some((b) => b.callback_data === 'match_sub_other') ||
+  flatPage0.some((b) => b.callback_data === 'match_sub_clear_custom')
+) {
+  throw new Error(`Page 0 grid missing Next or Search buttons: ${JSON.stringify(flatPage0)}`);
+}
+
+const gridPage3 = buildLocationGridRows({
+  selectedList: ['Koye Feche'],
+  page: 2,
+  togglePrefix: 'match_toggle_sub',
+  pagePrefix: 'match_sub_page',
+  otherCallback: 'match_sub_other',
+  clearCustomCallback: 'match_sub_clear_custom',
+});
+const flatPage3 = gridPage3.flat();
+if (
+  !flatPage3.some((b) => b.text === '⬅️ Prev' && b.callback_data === 'match_sub_page:1') ||
+  !flatPage3.some((b) => b.text === 'Next ➡️' && b.callback_data === 'match_sub_page:3') ||
+  flatPage3.some((b) => b.callback_data === 'match_sub_clear_custom')
+) {
+  throw new Error(`Page 3 grid pagination / catalog-area check failed: ${JSON.stringify(flatPage3)}`);
+}
+
+const gridLast = buildLocationGridRows({
+  selectedList: ['Koye Feche', 'My Custom Area'],
+  page: totalAreaPages - 1,
+  togglePrefix: 'admin_post_sub_toggle',
+  pagePrefix: 'admin_post_sub_page',
+  otherCallback: 'admin_post_sub_other',
+  clearCustomCallback: 'admin_post_sub_clear_custom',
+});
+const flatLast = gridLast.flat();
+if (
+  !flatLast.some((b) => b.text === '⬅️ Prev' && b.callback_data === 'admin_post_sub_page:5') ||
+  !flatLast.some((b) => b.text === 'Top 10 ↩️' && b.callback_data === 'admin_post_sub_page:0') ||
+  !flatLast.some((b) => b.text === 'Clear Custom (1)' && b.callback_data === 'admin_post_sub_clear_custom')
+) {
+  throw new Error(`Last page grid check failed: ${JSON.stringify(flatLast)}`);
+}
+
+for (let p = 0; p < totalAreaPages; p++) {
+  const buttons = buildLocationGridRows({
+    selectedList: [],
+    page: p,
+    togglePrefix: 'admin_post_sub_toggle',
+    pagePrefix: 'admin_post_sub_page',
+    otherCallback: 'admin_post_sub_other',
+    selectAllCallback: 'admin_post_sub_all',
+    clearCustomCallback: 'admin_post_sub_clear_custom',
+  }).flat();
+  for (const btn of buttons) {
+    if (Buffer.byteLength(btn.callback_data, 'utf8') > 64) {
+      throw new Error(`Callback payload > 64 bytes on page ${p}: ${btn.callback_data}`);
+    }
+  }
+}
+console.log('79-area pagination & inline keyboard grid checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

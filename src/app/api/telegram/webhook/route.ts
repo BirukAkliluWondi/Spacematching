@@ -125,77 +125,16 @@ import {
 import {
   TOP_10_ADDIS_PRESETS,
   ALL_ADDIS_NEIGHBORHOODS,
+  buildLocationGridRows,
+  clampAreaPage,
+  isCatalogLocation,
   locationsOverlap,
   parseCustomLocationsInput,
+  parseLocationPageCallback,
   resolveTypedLocationInput,
 } from '@/lib/locations';
 
 const ALL_SUBCITIES = [...TOP_10_ADDIS_PRESETS];
-
-function buildLocationGridRows(params: {
-  selectedList: string[];
-  page?: number;
-  togglePrefix?: string;
-  singleSelectCallbackPrefix?: string;
-  pagePrefix: string;
-  otherCallback: string;
-  selectAllCallback?: string;
-  selectAllText?: string;
-  clearCustomCallback?: string;
-}): any[] {
-  const items = TOP_10_ADDIS_PRESETS;
-  const isAllSelected = ALL_SUBCITIES.length > 0 && ALL_SUBCITIES.every((s) => params.selectedList.includes(s));
-  const extraSelected = params.selectedList.filter((s) => !ALL_SUBCITIES.includes(s));
-
-  const gridRows: any[] = [];
-  if (params.selectAllCallback) {
-    gridRows.push([
-      {
-        text: isAllSelected
-          ? '✅ All Selected / ሁሉም ተመርጠዋል'
-          : (params.selectAllText || 'Select All Areas / ሁሉንም ምረጥ'),
-        callback_data: params.selectAllCallback,
-      },
-    ]);
-  }
-
-  for (let i = 0; i < items.length; i += 2) {
-    const row: any[] = [];
-    const item1 = items[i];
-    const isSel1 = params.selectedList.includes(item1);
-    row.push({
-      text: `${isSel1 ? '✅ ' : ''}${item1}`,
-      callback_data: params.singleSelectCallbackPrefix
-        ? `${params.singleSelectCallbackPrefix}:${item1}`
-        : `${params.togglePrefix}:${item1}`,
-    });
-
-    if (i + 1 < items.length) {
-      const item2 = items[i + 1];
-      const isSel2 = params.selectedList.includes(item2);
-      row.push({
-        text: `${isSel2 ? '✅ ' : ''}${item2}`,
-        callback_data: params.singleSelectCallbackPrefix
-          ? `${params.singleSelectCallbackPrefix}:${item2}`
-          : `${params.togglePrefix}:${item2}`,
-      });
-    }
-    gridRows.push(row);
-  }
-
-  const customRow: any[] = [
-    { text: '🔍 Search / Type Place (79+ Areas) · ቦታ ይጻፉ', callback_data: params.otherCallback },
-  ];
-  if (extraSelected.length > 0 && params.clearCustomCallback) {
-    customRow.push({
-      text: `Clear Extra (${extraSelected.length})`,
-      callback_data: params.clearCustomCallback,
-    });
-  }
-  gridRows.push(customRow);
-
-  return gridRows;
-}
 
 // Serverless timeout headroom for OCR, QR decoding, dynamic PNG generation, and bank API polling
 export const maxDuration = 60;
@@ -2482,7 +2421,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
 
     const text = `${errBanner}<b>Search / Type Area (79+ Places) · የቦታ ስም ይጻፉ</b>\n\n<blockquote>${promptBody}</blockquote>`;
     const buttons = [
-      [{ text: '⬅️ Back to Top 10 / ተመለስ', callback_data: backCallback }],
+      [{ text: '⬅️ Back to Areas / ተመለስ', callback_data: backCallback }],
       [{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }],
     ];
     await sendOrEditCard(chatId, text, buttons, activeMsgId);
@@ -2526,7 +2465,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     }
     rows.push([{ text: `➕ Add "${query.slice(0, 20)}" as custom`, callback_data: forceCustomCallback }]);
     rows.push([
-      { text: '⬅️ Back to Top 10 / ተመለስ', callback_data: backCallback },
+      { text: '⬅️ Back to Areas / ተመለስ', callback_data: backCallback },
       { text: 'Cancel / ሰርዝ', callback_data: 'nav_start' },
     ]);
 
@@ -2543,7 +2482,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     const activeMsgId = messageIdToEdit || draft.card_msg_id;
     const lang = getLanguage(draft, chatId);
     const selectedList: string[] = Array.isArray(draft.preferred_subcity) ? draft.preferred_subcity : [];
-    const page = draft.loc_page === 1 ? 1 : 0;
+    const page = clampAreaPage(draft.loc_page);
 
     await saveSession({
       telegram_id: chatId,
@@ -2571,7 +2510,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     ]);
 
     const selectedText = selectedList.length > 0 ? selectedList.map((s) => escapeHtml(s)).join(', ') : 'None yet / ገና አልተመረጠም';
-    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedText}</b>\n\nTap a Top-10 area, tap <b>Search / Type Place</b>, or simply type any Addis neighborhood now (e.g. <code>Goro</code>, <code>Bole Bulbula</code>, <code>Koye Feche</code>).</blockquote>`;
+    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedText}</b>\n\nTap Top-10 areas, tap <b>Next</b> to browse all ${ALL_ADDIS_NEIGHBORHOODS.length} areas, tap <b>Search / Type Place</b>, or type any Addis neighborhood now (e.g. <code>Goro</code>, <code>Bole Bulbula</code>, <code>Koye Feche</code>).</blockquote>`;
 
  await sendOrEditCard(chatId, text, gridRows, activeMsgId);
  };
@@ -3394,7 +3333,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
   ) => {
     const activeMsgId = messageIdToEdit || draft.card_msg_id;
     const lang = getLanguage(draft, chatId);
-    const page = draft.loc_page === 1 ? 1 : 0;
+    const page = clampAreaPage(draft.loc_page);
     const updatedDraft = { ...draft, lang, loc_page: page, card_msg_id: activeMsgId };
 
     await saveSession({
@@ -3417,7 +3356,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
       { text: 'Cancel / ሰርዝ', callback_data: 'nav_start' },
     ]);
 
-    const text = `<b>Location / አካባቢ</b>\n\n<blockquote>Tap a Top-10 area or type ANY Addis neighborhood right here (e.g. <code>Bole Bulbula</code>, <code>Goro</code>, <code>Koye Feche</code>):\nየክፍሉን አካባቢ ከታች ይምረጡ ወይም የቦታውን ስም በቀጥታ ይጻፉ:</blockquote>`;
+    const text = `<b>Location / አካባቢ</b>\n\n<blockquote>Tap a Top-10 area, tap <b>Next</b> to browse all ${ALL_ADDIS_NEIGHBORHOODS.length} areas, or type ANY Addis neighborhood right here (e.g. <code>Bole Bulbula</code>, <code>Goro</code>, <code>Koye Feche</code>):\nየክፍሉን አካባቢ ከታች ይምረጡ (Next በመጫን ሁሉንም ${ALL_ADDIS_NEIGHBORHOODS.length} ቦታዎች ይመልከቱ) ወይም የቦታውን ስም በቀጥታ ይጻፉ:</blockquote>`;
  const newId = await sendOrEditCard(chatId, text, gridRows, activeMsgId);
  return await saveSpaceStepCardId(chatId, 'space_subcity_select', updatedDraft, activeMsgId, newId);
  };
@@ -3773,7 +3712,7 @@ Select the category of the post to broadcast to ${targetChannel}:
  ) => {
  const activeMsgId = messageIdToEdit || draft.card_msg_id;
  const selectedList: string[] = draft.locations || ['Bole'];
- const page = draft.loc_page === 1 ? 1 : 0;
+ const page = clampAreaPage(draft.loc_page);
 
  await saveSession({
  telegram_id: chatId,
@@ -3802,7 +3741,7 @@ Select the category of the post to broadcast to ${targetChannel}:
  ]);
 
  const text = `<b>SpaceMatch Admin · Step 2: Select Areas</b>
-(Tap Top-10 areas or type any Addis neighborhood directly)
+(Tap Top-10 areas, tap <b>Next</b> to browse all ${ALL_ADDIS_NEIGHBORHOODS.length} areas, or type any Addis neighborhood directly)
 <b>Selected:</b> <code>${escapeHtml(selectedList.join(', '))}</code>
  `.trim();
 
@@ -5678,7 +5617,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
   ) => {
     const lang = getLanguage(currentDraft, chatId);
     const selectedList: string[] = currentDraft.match_subcities || [];
-    const page = currentDraft.loc_page === 1 ? 1 : 0;
+    const page = clampAreaPage(currentDraft.loc_page);
 
     const gridRows = buildLocationGridRows({
       selectedList,
@@ -5700,7 +5639,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
     gridRows.push([{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
 
     const selectedDisplay = selectedList.length > 0 ? selectedList.map((s) => escapeHtml(s)).join(', ') : 'All Addis Ababa / ሁሉም አዲስ አበባ';
-    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedDisplay}</b>\n\nTap Top-10 areas, tap <b>Search / Type Place</b>, or type any Addis neighborhood directly (e.g. <code>Gerji</code>, <code>Tor Hailoch</code>, <code>Koye Feche</code>):</blockquote>`;
+    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedDisplay}</b>\n\nTap Top-10 areas, tap <b>Next</b> to browse all ${ALL_ADDIS_NEIGHBORHOODS.length} areas, tap <b>Search / Type Place</b>, or type any Addis neighborhood directly (e.g. <code>Gerji</code>, <code>Tor Hailoch</code>, <code>Koye Feche</code>):</blockquote>`;
 
     const targetMsgId = messageIdToEdit || currentDraft.card_msg_id;
     const activeMsgId = await sendOrEditCard(chatId, text, gridRows, targetMsgId);
@@ -6071,7 +6010,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
     const lang = getLanguage(currentDraft, chatId);
     const selectedList: string[] = currentDraft.preferred_subcity || [];
-    const page = currentDraft.loc_page === 1 ? 1 : 0;
+    const page = clampAreaPage(currentDraft.loc_page);
 
     const gridRows = buildLocationGridRows({
       selectedList,
@@ -6093,7 +6032,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
     gridRows.push([{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
 
     const selectedDisplay = selectedList.length > 0 ? selectedList.map((s) => escapeHtml(s)).join(', ') : 'None yet / ገና አልተመረጠም';
-    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedDisplay}</b>\n\nTap Top-10 areas, tap <b>Search / Type Place</b>, or type any Addis neighborhood directly:</blockquote>`;
+    const text = `<b>Preferred Areas / የሚመርጡት አካባቢ</b>\n\n<blockquote>Selected / የተመረጡ: <b>${selectedDisplay}</b>\n\nTap Top-10 areas, tap <b>Next</b> to browse all ${ALL_ADDIS_NEIGHBORHOODS.length} areas, tap <b>Search / Type Place</b>, or type any Addis neighborhood directly:</blockquote>`;
 
     const targetMsgId = messageIdToEdit || currentDraft.card_msg_id;
     const activeMsgId = await sendOrEditCard(chatId, text, gridRows, targetMsgId);
@@ -7309,6 +7248,10 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  return NextResponse.json({ ok: true });
  }
 
+ if (callbackData === 'loc_page_noop' || callbackData === 'match_noop') {
+ return NextResponse.json({ ok: true });
+ }
+
  // Concurrency guard: Double-tap / duplicate callback debounce across Lambdas
  const isCriticalAction =
  callbackData.startsWith('confirm_match:') ||
@@ -7391,7 +7334,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  }
 
  if (callbackData.startsWith('admin_post_sub_page:')) {
- const page = callbackData.endsWith(':1') ? 1 : 0;
+ const page = parseLocationPageCallback(callbackData);
  const session = getSession(chatId);
  await sendAdminPostSubcitiesStep(chatId, { ...session.draft_data, loc_page: page }, msgId);
  return NextResponse.json({ ok: true });
@@ -7414,7 +7357,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  if (callbackData === 'admin_post_sub_clear_custom') {
  const session = getSession(chatId);
- const filtered = (Array.isArray(session.draft_data?.locations) ? session.draft_data.locations : []).filter((s: string) => ALL_SUBCITIES.includes(s));
+ const filtered = (Array.isArray(session.draft_data?.locations) ? session.draft_data.locations : []).filter((s: string) => isCatalogLocation(s));
  await sendAdminPostSubcitiesStep(chatId, { ...session.draft_data, locations: filtered.length > 0 ? filtered : ['Bole'] }, msgId);
  return NextResponse.json({ ok: true });
  }
@@ -7917,7 +7860,7 @@ ${res.message}
  }
 
  if (callbackData.startsWith('space_subcity_page:')) {
- const page = callbackData.endsWith(':1') ? 1 : 0;
+ const page = parseLocationPageCallback(callbackData);
  const session = getSession(chatId);
  await sendSpaceStep2Location(chatId, { ...session.draft_data, loc_page: page }, msgId);
  return NextResponse.json({ ok: true });
@@ -8380,7 +8323,7 @@ ${res.message}
  }
 
  if (callbackData.startsWith('dyn_sub_page:')) {
- const page = callbackData.endsWith(':1') ? 1 : 0;
+ const page = parseLocationPageCallback(callbackData);
  const session = getSession(chatId);
  await sendDynamicCardStep8Subcities(chatId, { ...session.draft_data, loc_page: page }, msgId);
  return NextResponse.json({ ok: true });
@@ -8404,7 +8347,7 @@ ${res.message}
  if (callbackData === 'dyn_sub_clear_custom') {
  const session = getSession(chatId);
  const currentList: string[] = Array.isArray(session.draft_data?.preferred_subcity) ? session.draft_data.preferred_subcity : [];
- const filtered = currentList.filter((s) => ALL_SUBCITIES.includes(s));
+ const filtered = currentList.filter((s) => isCatalogLocation(s));
  await sendDynamicCardStep8Subcities(chatId, { ...session.draft_data, preferred_subcity: filtered }, msgId);
  return NextResponse.json({ ok: true });
  }
@@ -9536,7 +9479,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  // MATCHMAKER WIZARD CALLBACK HANDLERS (In-Place Single Card Flow)
 
  if (callbackData.startsWith('match_sub_page:')) {
- const page = callbackData.endsWith(':1') ? 1 : 0;
+ const page = parseLocationPageCallback(callbackData);
  const session = getSession(chatId);
  await sendMatchmakerSubcityStep(chatId, { ...session.draft_data, loc_page: page }, msgId);
  return NextResponse.json({ ok: true });
@@ -9544,7 +9487,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
 
  if (callbackData === 'match_sub_other') {
  const session = getSession(chatId);
- const page = session.draft_data?.loc_page === 1 ? 1 : 0;
+ const page = clampAreaPage(session.draft_data?.loc_page);
  await sendCustomLocationPromptCard(chatId, 'awaiting_match_subcities_custom', session.draft_data || {}, `match_sub_page:${page}`, msgId, false);
  return NextResponse.json({ ok: true });
  }
@@ -9561,7 +9504,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  if (callbackData === 'match_sub_clear_custom') {
  const session = getSession(chatId);
  const currentList: string[] = Array.isArray(session.draft_data?.match_subcities) ? session.draft_data.match_subcities : [];
- const filtered = currentList.filter((s) => ALL_SUBCITIES.includes(s));
+ const filtered = currentList.filter((s) => isCatalogLocation(s));
  await sendMatchmakerSubcityStep(chatId, { ...session.draft_data, match_subcities: filtered }, msgId);
  return NextResponse.json({ ok: true });
  }
@@ -9800,7 +9743,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  }
 
  if (callbackData.startsWith('seeker_sub_page:')) {
- const page = callbackData.endsWith(':1') ? 1 : 0;
+ const page = parseLocationPageCallback(callbackData);
  const session = getSession(chatId);
  await sendSeekerSubcityStep(chatId, { ...session.draft_data, loc_page: page }, msgId);
  return NextResponse.json({ ok: true });
@@ -9808,7 +9751,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
 
  if (callbackData === 'seeker_sub_other') {
  const session = getSession(chatId);
- const page = session.draft_data?.loc_page === 1 ? 1 : 0;
+ const page = clampAreaPage(session.draft_data?.loc_page);
  await sendCustomLocationPromptCard(chatId, 'awaiting_seeker_subcities_custom', session.draft_data || {}, `seeker_sub_page:${page}`, msgId, false);
  return NextResponse.json({ ok: true });
  }
@@ -9825,7 +9768,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  if (callbackData === 'seeker_sub_clear_custom') {
  const session = getSession(chatId);
  const currentList: string[] = Array.isArray(session.draft_data?.preferred_subcity) ? session.draft_data.preferred_subcity : [];
- const filtered = currentList.filter((s) => ALL_SUBCITIES.includes(s));
+ const filtered = currentList.filter((s) => isCatalogLocation(s));
  await sendSeekerSubcityStep(chatId, { ...session.draft_data, preferred_subcity: filtered }, msgId);
  return NextResponse.json({ ok: true });
  }
@@ -13752,7 +13695,7 @@ All administrators of this channel can now use bot admin features, and approved 
  ? (Array.isArray(session.draft_data?.locations) ? session.draft_data.locations : [])
  : (Array.isArray(session.draft_data?.preferred_subcity) ? session.draft_data.preferred_subcity : []);
 
- const curPage = session.draft_data?.loc_page === 1 ? 1 : 0;
+ const curPage = clampAreaPage(session.draft_data?.loc_page);
  const backCb = isSpaceFlow
  ? 'space_back_to_subcity'
  : isMatchFlow

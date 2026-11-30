@@ -112,6 +112,148 @@ export const ADDIS_LOCATIONS_PAGE_2: readonly string[] = ALL_ADDIS_NEIGHBORHOODS
 );
 export const ALL_ADDIS_LOCATIONS: readonly string[] = ALL_ADDIS_NEIGHBORHOODS;
 
+export const AREA_EXTRA_PAGE_SIZE = 12;
+
+export const ADDIS_LOCATIONS_EXTRA_AZ: readonly string[] = ADDIS_LOCATIONS_PAGE_2
+  .slice()
+  .sort((a, b) => a.localeCompare(b, 'en'));
+
+export function getTotalAreaPages(): number {
+  return 1 + Math.ceil(ADDIS_LOCATIONS_EXTRA_AZ.length / AREA_EXTRA_PAGE_SIZE);
+}
+
+export function clampAreaPage(page: unknown): number {
+  const parsed = typeof page === 'number' ? page : parseInt(String(page ?? '0'), 10);
+  if (!Number.isFinite(parsed) || Number.isNaN(parsed)) return 0;
+  return Math.max(0, Math.min(getTotalAreaPages() - 1, Math.trunc(parsed)));
+}
+
+export function getAreaPageItems(page: unknown): {
+  page: number;
+  totalPages: number;
+  items: readonly string[];
+  isTopPresetsPage: boolean;
+} {
+  const safePage = clampAreaPage(page);
+  const totalPages = getTotalAreaPages();
+  if (safePage === 0) {
+    return { page: 0, totalPages, items: TOP_10_ADDIS_PRESETS, isTopPresetsPage: true };
+  }
+  const start = (safePage - 1) * AREA_EXTRA_PAGE_SIZE;
+  return {
+    page: safePage,
+    totalPages,
+    items: ADDIS_LOCATIONS_EXTRA_AZ.slice(start, start + AREA_EXTRA_PAGE_SIZE),
+    isTopPresetsPage: false,
+  };
+}
+
+export function isCatalogLocation(area: string): boolean {
+  return ALL_ADDIS_NEIGHBORHOODS.includes(area);
+}
+
+export function parseLocationPageCallback(callbackData: string): number {
+  const raw = String(callbackData || '').split(':').pop();
+  return clampAreaPage(raw);
+}
+
+export interface TelegramInlineButton {
+  text: string;
+  callback_data: string;
+}
+
+export function buildLocationGridRows(params: {
+  selectedList: string[];
+  page?: number;
+  togglePrefix?: string;
+  singleSelectCallbackPrefix?: string;
+  pagePrefix: string;
+  otherCallback: string;
+  selectAllCallback?: string;
+  selectAllText?: string;
+  clearCustomCallback?: string;
+}): TelegramInlineButton[][] {
+  const { page, totalPages, items, isTopPresetsPage } = getAreaPageItems(params.page);
+  const isAllSelected =
+    TOP_10_ADDIS_PRESETS.length > 0 &&
+    TOP_10_ADDIS_PRESETS.every((s) => params.selectedList.includes(s));
+  const customSelected = params.selectedList.filter((s) => !isCatalogLocation(s));
+
+  const gridRows: TelegramInlineButton[][] = [];
+  if (params.selectAllCallback) {
+    gridRows.push([
+      {
+        text: isAllSelected
+          ? '✅ All Selected / ሁሉም ተመርጠዋል'
+          : (params.selectAllText || 'Select All Areas / ሁሉንም ምረጥ'),
+        callback_data: params.selectAllCallback,
+      },
+    ]);
+  }
+
+  for (let i = 0; i < items.length; i += 2) {
+    const row: TelegramInlineButton[] = [];
+    const item1 = items[i];
+    const isSel1 = params.selectedList.includes(item1);
+    row.push({
+      text: `${isSel1 ? '✅ ' : ''}${item1}`,
+      callback_data: params.singleSelectCallbackPrefix
+        ? `${params.singleSelectCallbackPrefix}:${item1}`
+        : `${params.togglePrefix}:${item1}`,
+    });
+
+    if (i + 1 < items.length) {
+      const item2 = items[i + 1];
+      const isSel2 = params.selectedList.includes(item2);
+      row.push({
+        text: `${isSel2 ? '✅ ' : ''}${item2}`,
+        callback_data: params.singleSelectCallbackPrefix
+          ? `${params.singleSelectCallbackPrefix}:${item2}`
+          : `${params.togglePrefix}:${item2}`,
+      });
+    }
+    gridRows.push(row);
+  }
+
+  // Dedicated Prev / Page / Next row directly under the area grid
+  if (totalPages > 1) {
+    if (isTopPresetsPage) {
+      gridRows.push([
+        { text: `1 / ${totalPages} · Top 10`, callback_data: 'loc_page_noop' },
+        { text: `Next (All ${ALL_ADDIS_NEIGHBORHOODS.length}) ➡️`, callback_data: `${params.pagePrefix}:1` },
+      ]);
+    } else if (page < totalPages - 1) {
+      gridRows.push([
+        { text: '⬅️ Prev', callback_data: `${params.pagePrefix}:${page - 1}` },
+        { text: `${page + 1} / ${totalPages} · A–Z`, callback_data: 'loc_page_noop' },
+        { text: 'Next ➡️', callback_data: `${params.pagePrefix}:${page + 1}` },
+      ]);
+    } else {
+      gridRows.push([
+        { text: '⬅️ Prev', callback_data: `${params.pagePrefix}:${page - 1}` },
+        { text: `${page + 1} / ${totalPages} · A–Z`, callback_data: 'loc_page_noop' },
+        { text: 'Top 10 ↩️', callback_data: `${params.pagePrefix}:0` },
+      ]);
+    }
+  }
+
+  const customRow: TelegramInlineButton[] = [
+    {
+      text: `🔍 Search / Type Place (${ALL_ADDIS_NEIGHBORHOODS.length}+ Areas) · ቦታ ይጻፉ`,
+      callback_data: params.otherCallback,
+    },
+  ];
+  if (customSelected.length > 0 && params.clearCustomCallback) {
+    customRow.push({
+      text: `Clear Custom (${customSelected.length})`,
+      callback_data: params.clearCustomCallback,
+    });
+  }
+  gridRows.push(customRow);
+
+  return gridRows;
+}
+
 export const MINI_APP_QUICK_LOCATIONS: readonly string[] = [
   'All',
   ...TOP_10_ADDIS_PRESETS,
