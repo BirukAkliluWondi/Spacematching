@@ -1,5 +1,5 @@
 import { validateVerhoeffChecksum, validateLuhnChecksum, validateFaydaStructure, generateVerhoeffCheckDigit } from '../src/lib/fayda-verification';
-import { parseBudgetRangeInput } from '../src/lib/telegram';
+import { formatRoommatePost, formatSpacePost, parseBudgetRangeInput } from '../src/lib/telegram';
 import {
   ALL_ADDIS_NEIGHBORHOODS,
   TOP_10_ADDIS_PRESETS,
@@ -378,5 +378,64 @@ for (let p = 0; p < totalAreaPages; p++) {
   }
 }
 console.log('79-area pagination & inline keyboard grid checks passed! ✅');
+
+console.log('\n--- Testing Full About Me Preservation in Channel Posts ---');
+const longBioText =
+  'I am busy Monday through Friday and for half a day on Saturday. In my free time, I need personal space, and I prefer to keep my daily necessities clean every day. I am a quiet person and do not talk for long periods. I am Protestant, but I drink a small amount of alcohol once a week. I work around Bole. I am 28 years old and weigh 85 kg. I speak Amharic, Oromo at A1 level, and English and Chinese at C3 level.';
+const longRoommatePost = formatRoommatePost({
+  display_code: 'SPMARBR2',
+  locations: ['Gerji', 'Goro'],
+  budget_min: 10000,
+  budget_max: 15000,
+  gender: 'Male',
+  preferred_gender: 'Female',
+  job: 'Employed',
+  roommate_traits: `Prefers: Female Only | Rules: Clean, quiet & respectful | ${longBioText}`,
+});
+if (!longRoommatePost.includes(longBioText) || longRoommatePost.includes('I work aro…')) {
+  throw new Error(`Expected full 459-char About Me in roommate channel post, got: ${longRoommatePost}`);
+}
+const expectedRoommateHeader =
+  '<b>#SPMARBR2</b> · <b>SpaceMatch Addis</b>\n\n<b>ROOMMATE BEFORE ROOM</b>\n<b>LOOKING FOR A ROOM · Gerji, Goro</b>\nBudget: 10,000–15,000 ETB / month · Move in: Within 1 month / በ1 ወር ውስጥ\n\n<b>WHAT I\'M LOOKING FOR / የምፈልገው</b>';
+if (!longRoommatePost.startsWith(expectedRoommateHeader) || longRoommatePost.includes('ስፔስማች አዲስ')) {
+  throw new Error(`Expected updated header spacing without Amharic brand text, got:\n${longRoommatePost.slice(0, 300)}`);
+}
+const veryLongBio = 'Detailed habit sentence for roommate matching. '.repeat(25).trim();
+const veryLongRoommatePost = formatRoommatePost({
+  display_code: 'SPMARBR99',
+  locations: ['Bole'],
+  budget_min: 8000,
+  budget_max: 12000,
+  gender: 'Female',
+  preferred_gender: 'Any',
+  roommate_traits: veryLongBio,
+});
+if (!veryLongRoommatePost.includes(veryLongBio) || veryLongRoommatePost.length > 4096) {
+  throw new Error('Expected >1000-char About Me preserved without exceeding Telegram 4096 limit');
+}
+const longTextSpacePost = formatSpacePost({
+  display_code: 'SPMARWR1',
+  locations: ['Bole'],
+  space_rent: 12000,
+  gender: 'Male',
+  preferred_gender: 'Any',
+  lifestyle_bio: veryLongBio.slice(0, 700),
+});
+if (!longTextSpacePost.includes(veryLongBio.slice(0, 700)) || !longTextSpacePost.startsWith('<b>#SPMARWR1</b> · <b>SpaceMatch Addis</b>\n\n<b>ROOMMATE BEFORE ROOM</b>')) {
+  throw new Error('Expected text-only Space Available post to preserve full About Me and new header spacing');
+}
+const longPhotoSpacePost = formatSpacePost({
+  display_code: 'SPMARWR2',
+  locations: ['Bole'],
+  space_rent: 12000,
+  gender: 'Male',
+  preferred_gender: 'Any',
+  lifestyle_bio: veryLongBio,
+  space_photos: ['AgACAgQAAxkBAAIB'],
+});
+if (longPhotoSpacePost.length > 1000) {
+  throw new Error(`Expected photo Space post caption <= 1000 chars, got ${longPhotoSpacePost.length}`);
+}
+console.log('Full About Me preservation checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

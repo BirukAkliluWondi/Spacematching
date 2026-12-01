@@ -13540,7 +13540,7 @@ All administrators of this channel can now use bot admin features, and approved 
  const lang = getLanguage(session.draft_data, chatId);
  const isAm = lang === 'am';
  const traitsVal = text.trim();
- if (!traitsVal || traitsVal.length < 3 || traitsVal.length > 500) {
+ if (!traitsVal || traitsVal.length < 3 || traitsVal.length > 1500) {
  await sendDynamicCardStep7Traits(
  chatId,
  session.draft_data,
@@ -13991,7 +13991,7 @@ All administrators of this channel can now use bot admin features, and approved 
  const targetMsgId = session.draft_data.card_msg_id;
  const lang = getLanguage(session.draft_data, chatId);
  const traitsVal = text.trim();
- if (!traitsVal || traitsVal.length < 3 || traitsVal.length > 500) {
+ if (!traitsVal || traitsVal.length < 3 || traitsVal.length > 1500) {
  await sendMatchmakerTraitsStep(
  chatId,
  session.draft_data,

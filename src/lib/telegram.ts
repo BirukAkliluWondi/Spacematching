@@ -777,14 +777,9 @@ export function formatRoommatePost(profile: Profile | Record<string, any>): stri
   }
 
   let rawBio = p.about_me || p.lifestyle_bio || p.roommate_traits || p.bio || '';
-  let cleanBio = extractUserDescription(rawBio);
-  if (!cleanBio) {
-    // Strictly never leak p.full_name or p.user_name onto the public channel
-    cleanBio = 'Seeking compatible roommate in Addis Ababa. / ተስማሚ የቤት ጓደኛ ፈላጊ።';
-  }
-  if (cleanBio.length > 300) {
-    cleanBio = cleanBio.slice(0, 295).trimEnd() + '…';
-  }
+  const cleanBio =
+    extractUserDescription(rawBio) ||
+    'Seeking compatible roommate in Addis Ababa. / ተስማሚ የቤት ጓደኛ ፈላጊ።';
 
   let rawDetails = p.details || p.description || '';
   let cleanDetails = extractUserDescription(rawDetails);
@@ -792,9 +787,6 @@ export function formatRoommatePost(profile: Profile | Record<string, any>): stri
     const detailBits = [`Areas: ${locationDisplay}`, `Seeking: ${prefSexDisplay}`];
     if (extractedJob && !/^any$/i.test(extractedJob)) detailBits.push(`Occupation: ${extractedJob}`);
     cleanDetails = detailBits.join(' • ');
-  }
-  if (cleanDetails.length > 350) {
-    cleanDetails = cleanDetails.slice(0, 345).trimEnd() + '…';
   }
 
   const hashtags = generatePostHashtags({
@@ -806,9 +798,10 @@ export function formatRoommatePost(profile: Profile | Record<string, any>): stri
     budgetMax: bMax,
   });
 
-  return `
+  const renderRoommateHtml = (bio: string, det: string): string => `
+<b>#${cleanCode}</b> · <b>SpaceMatch Addis</b>
+
 <b>ROOMMATE BEFORE ROOM</b>
-<b>SpaceMatch Addis / ስፔስማች አዲስ</b> · <b>#${cleanCode}</b>
 <b>LOOKING FOR A ROOM · ${escapeHtml(locationDisplay)}</b>
 Budget: ${escapeHtml(budgetDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
 
@@ -817,14 +810,14 @@ ${escapeHtml(spaceTypeDisplay)}
 
 <b>ABOUT ME / ስለ እኔ</b>
 Posted by: ${escapeHtml(sexDisplay)}
-<blockquote>${escapeHtml(cleanBio)}</blockquote>
+<blockquote>${escapeHtml(bio)}</blockquote>
 
 <b>ROOMMATE PREFERENCES / የቤት አጋር ምርጫ</b>
 Roommate: ${escapeHtml(prefSexDisplay)}
 House rules: ${escapeHtml(houseRulesDisplay)}
 
 <b>DETAILS / ዝርዝር</b>
-<blockquote>${escapeHtml(cleanDetails)}</blockquote>
+<blockquote>${escapeHtml(det)}</blockquote>
 
 SpaceMatch Addis — Find your roommate first, then find your space together! / መጀመሪያ የቤት አጋርዎን ያግኙ፣ በመቀጠል አብራችሁ ቤታችሁን ፈልጉ!
 
@@ -832,6 +825,18 @@ SpaceMatch Addis — Find your roommate first, then find your space together! / 
 
 ${hashtags}
 `.trim();
+
+  let out = renderRoommateHtml(cleanBio, cleanDetails);
+  if (out.length > 4090) {
+    const baseTemplate = renderRoommateHtml('', '');
+    const budget = Math.max(200, 4050 - baseTemplate.length);
+    const bioCap = Math.max(120, Math.floor(budget * 0.65));
+    const detCap = Math.max(80, budget - bioCap);
+    const fittedBio = cleanBio.length > bioCap ? cleanBio.slice(0, bioCap - 1).trimEnd() + '…' : cleanBio;
+    const fittedDet = cleanDetails.length > detCap ? cleanDetails.slice(0, detCap - 1).trimEnd() + '…' : cleanDetails;
+    out = renderRoommateHtml(fittedBio, fittedDet);
+  }
+  return out;
 }
 
 /**
@@ -907,17 +912,11 @@ export function formatSpacePost(space: Record<string, any>): string {
   if (!detailsText) {
     detailsText = `${spaceTypeDisplay} in ${locationDisplay}. Amenities: ${amenitiesDisplay}.`;
   }
-  if (detailsText.length > 350) {
-    detailsText = detailsText.slice(0, 345).trimEnd() + '…';
-  }
 
   let rawBio = space.lifestyle_bio || space.roommate_traits || space.bio || space.preferred_roommate || '';
   let cleanBio = extractUserDescription(rawBio);
   if (!cleanBio || cleanBio === detailsText) {
     cleanBio = 'Verified Space Host offering a comfortable, respectful home. / ምቹ እና የተረጋጋ የመኖሪያ ቦታ የሚያጋራ የተረጋገጠ አከራይ።';
-  }
-  if (cleanBio.length > 300) {
-    cleanBio = cleanBio.slice(0, 295).trimEnd() + '…';
   }
 
   const hashtags = generatePostHashtags({
@@ -937,8 +936,9 @@ export function formatSpacePost(space: Record<string, any>): string {
     rules: string = houseRulesDisplay,
     slogan: string = 'SpaceMatch Addis — Find your roommate first, then find your space together! / መጀመሪያ የቤት አጋርዎን ያግኙ፣ በመቀጠል አብራችሁ ቤታችሁን ፈልጉ!'
   ): string => `
+<b>#${cleanCode}</b> · <b>SpaceMatch Addis</b>
+
 <b>ROOMMATE BEFORE ROOM</b>
-<b>SpaceMatch Addis / ስፔስማች አዲስ</b> · <b>#${cleanCode}</b>
 <b>ROOM AVAILABLE · ${escapeHtml(locationDisplay)}</b>
 Rent: ${escapeHtml(rentDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
 
@@ -964,9 +964,10 @@ ${slogan}
 ${hashtags}
 `.trim();
 
-  // Keep under Telegram's 1024-char photo caption limit while preserving footer, ABOUT ME excerpt & hashtags (Decision 3)
+  // Photo captions obey Telegram's 1024-char limit; text-only posts preserve the full About Me up to 4096 chars.
+  const hasPhotos = Array.isArray(space.space_photos) && space.space_photos.length > 0;
   let out = renderSpaceHtml(detailsText, cleanBio);
-  if (out.length > 1000) {
+  if (hasPhotos && out.length > 1000) {
     const compactAmen = amenitiesDisplay.length > 60 ? amenitiesDisplay.slice(0, 57).trimEnd() + '…' : amenitiesDisplay;
     const compactRules = houseRulesDisplay.length > 60 ? houseRulesDisplay.slice(0, 57).trimEnd() + '…' : houseRulesDisplay;
     const compactSlogan = 'SpaceMatch Addis — Verified Roommate Network';
@@ -977,6 +978,14 @@ ${hashtags}
     const compactDet = detailsText.length > detCap ? detailsText.slice(0, detCap - 1).trimEnd() + '…' : detailsText;
     const compactBio = cleanBio.length > bioCap ? cleanBio.slice(0, bioCap - 1).trimEnd() + '…' : cleanBio;
     out = renderSpaceHtml(compactDet, compactBio, compactAmen, compactRules, compactSlogan);
+  } else if (!hasPhotos && out.length > 4090) {
+    const baseTemplate = renderSpaceHtml('', '');
+    const budget = Math.max(200, 4050 - baseTemplate.length);
+    const bioCap = Math.max(120, Math.floor(budget * 0.6));
+    const detCap = Math.max(80, budget - bioCap);
+    const fittedBio = cleanBio.length > bioCap ? cleanBio.slice(0, bioCap - 1).trimEnd() + '…' : cleanBio;
+    const fittedDet = detailsText.length > detCap ? detailsText.slice(0, detCap - 1).trimEnd() + '…' : detailsText;
+    out = renderSpaceHtml(fittedDet, fittedBio);
   }
   return out;
 }
