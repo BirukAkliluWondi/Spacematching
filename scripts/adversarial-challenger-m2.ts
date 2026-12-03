@@ -29,7 +29,6 @@ import {
   createTelegramPhotoUpdate,
   dispatchWebhookUpdate,
 } from './helpers/test-harness';
-import { generateAuthenticFaydaQrBuffer } from './helpers/synthetic-fayda';
 import { getSession, saveSession, clearSession } from '../src/lib/bot-session-store';
 import { parseBudgetRangeInput } from '../src/lib/telegram';
 import { supabaseAdmin } from '../src/lib/supabase-server';
@@ -393,47 +392,6 @@ async function runAdversarialTests() {
       preservedProfile?.display_code === 'RM60004' && preservedProfile?.gender === 'Male',
       'Channel deep link preserves existing profile in DB without wiping',
       `Preserved: ${JSON.stringify(preservedProfile)}`
-    );
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // TEST SUITE 6: Dead-End State Resolution (awaiting_seeker_fayda_upload)
-  // ─────────────────────────────────────────────────────────────────────────
-  console.log('\n--- Suite 6: Dead-End State Resolution ---');
-  {
-    const chatId = 60005;
-    await clearSession(chatId);
-    const testFan = `772910${Math.floor(1000000000 + Math.random() * 9000000000)}`;
-
-    // Put session into awaiting_seeker_fayda_upload
-    await saveSession({
-      telegram_id: chatId,
-      step: 'awaiting_seeker_fayda_upload',
-      draft_data: { age: 25, gender: 'Female' },
-      updated_at: new Date().toISOString(),
-    }, true);
-
-    // Prepare authentic photo fixture
-    const fixture = await generateAuthenticFaydaQrBuffer({
-      fullName: 'Abebech Gobena',
-      fan: testFan,
-      gender: 'F',
-    });
-    registerMockTelegramPhoto('dead_end_resolution_photo', fixture.pngBuffer);
-
-    // Send photo
-    clearCapturedTelegramCalls();
-    const photoRes = await dispatchWebhookUpdate(
-      createTelegramPhotoUpdate(chatId, 'dead_end_resolution_photo')
-    );
-    assert(photoRes.status === 200, 'Photo update on awaiting_seeker_fayda_upload returns 200');
-
-    // Verify session progressed beyond the dead-end state
-    const afterSession = getSession(chatId);
-    assert(
-      afterSession.step !== 'awaiting_seeker_fayda_upload',
-      'Session successfully transitions out of awaiting_seeker_fayda_upload',
-      `Current step: ${afterSession.step}`
     );
   }
 

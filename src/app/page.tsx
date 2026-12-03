@@ -3,17 +3,14 @@
 import React, { useEffect, useState } from 'react';
 import { FeedView, SpaceSummary, RoommateSeekerSummary } from '@/components/FeedView';
 import { SpaceDetailSheet } from '@/components/SpaceDetailSheet';
-import { FaydaQRScannerModal } from '@/components/FaydaQRScannerModal';
 
 export default function Home() {
   const [telegramUser, setTelegramUser] = useState<any>(null);
-  const [faydaStatus, setFaydaStatus] = useState<string>('unverified');
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [seekers, setSeekers] = useState<RoommateSeekerSummary[]>([]);
   const [isLoadingSpaces, setIsLoadingSpaces] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [selectedSpace, setSelectedSpace] = useState<SpaceSummary | null>(null);
-  const [isFaydaModalOpen, setIsFaydaModalOpen] = useState<boolean>(false);
 
   // Initialize Telegram Mini App & Authenticate User
   useEffect(() => {
@@ -44,7 +41,6 @@ export default function Home() {
           const data = await res.json();
           if (data.success && data.user) {
             setTelegramUser(data.user);
-            setFaydaStatus(data.user.fayda_status || 'unverified');
           } else if (unsafeUser) {
             setTelegramUser({
               telegram_id: unsafeUser.id,
@@ -118,9 +114,7 @@ export default function Home() {
     const urlParam = searchParams.get('startapp') || searchParams.get('tgWebAppStartParam') || '';
     const paramToUse = startParam || urlParam;
 
-    if (paramToUse === 'verify_fayda' || paramToUse.startsWith('verify_fayda')) {
-      setIsFaydaModalOpen(true);
-    } else if (paramToUse.startsWith('listing_')) {
+    if (paramToUse.startsWith('listing_')) {
       const listingId = paramToUse.replace('listing_', '').trim();
       if (listingId) {
         const target = spaces.find((s) => s.id === listingId);
@@ -162,8 +156,6 @@ export default function Home() {
           onRetry={fetchAppData}
           onSelectSpace={handleSelectSpace}
           botUsername={process.env.NEXT_PUBLIC_BOT_USERNAME || 'Spacematchaddis_bot'}
-          onOpenFaydaModal={() => setIsFaydaModalOpen(true)}
-          faydaStatus={faydaStatus}
         />
 
         {/* Space Detail Sheet Drawer */}
@@ -171,24 +163,6 @@ export default function Home() {
           space={selectedSpace}
           onClose={() => setSelectedSpace(null)}
           telegramId={currentTelegramId}
-        />
-
-        {/* Native Fayda QR Scanner Modal */}
-        <FaydaQRScannerModal
-          isOpen={isFaydaModalOpen}
-          onClose={() => setIsFaydaModalOpen(false)}
-          telegramId={currentTelegramId}
-          faydaStatus={faydaStatus}
-          onVerificationSuccess={(data) => {
-            setFaydaStatus('verified');
-            if (telegramUser) {
-              setTelegramUser({
-                ...telegramUser,
-                fayda_status: 'verified',
-                fayda_number: data.faydaNumber,
-              });
-            }
-          }}
         />
       </div>
     </div>

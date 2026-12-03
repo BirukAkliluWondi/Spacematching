@@ -14,7 +14,6 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { getSyntheticTestKeyPair, generateAuthenticFaydaQrBuffer } from './synthetic-fayda';
 
 // Natively load .env.local without external dependencies
 try {
@@ -44,7 +43,6 @@ delete process.env.MOCK_TELEGRAM_API;
 process.env.TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '123456789:TEST_BOT_TOKEN_MOCK_SECRET_XYZ';
 process.env.NEXT_PUBLIC_BOT_USERNAME = process.env.NEXT_PUBLIC_BOT_USERNAME || 'Spacematchaddis_bot';
 process.env.TELEGRAM_CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID || '-1001234567890';
-process.env.FAYDA_PUBLIC_KEY_PEM = getSyntheticTestKeyPair().publicKeyPem;
 
 export interface SentTelegramCall {
   method: string;
@@ -121,7 +119,7 @@ export function setupTelegramFetchMock() {
     if (urlStr.includes('api.telegram.org/file/bot')) {
       const match = urlStr.match(/photos\/([^/]+)\.png/);
       const fileId = match ? match[1] : 'default';
-      const storedBuffer = _simulatedTelegramCdn.get(fileId) || (await generateAuthenticFaydaQrBuffer()).pngBuffer;
+      const storedBuffer = _simulatedTelegramCdn.get(fileId) || Buffer.from([]);
 
       return new Response(new Uint8Array(storedBuffer), {
         status: 200,
@@ -158,8 +156,6 @@ export function setupTelegramFetchMock() {
         const candidatePaths = [
           path.resolve('node_modules/zxing-wasm/dist/writer', wasmName),
           path.resolve('node_modules/zxing-wasm/dist/reader', wasmName),
-          path.resolve('node_modules/fayda-decoder/node_modules/zxing-wasm/dist/writer', wasmName),
-          path.resolve('node_modules/fayda-decoder/node_modules/zxing-wasm/dist/reader', wasmName),
         ];
         for (const cp of candidatePaths) {
           if (fs.existsSync(cp)) {
@@ -578,42 +574,6 @@ export async function dispatchOrdersVerify(payload: any): Promise<{
 }> {
   const routeMod = await import('../../src/app/api/orders/verify/route');
   const req = new Request('https://spacematch.local/api/orders/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const t0 = performance.now();
-  const res = await routeMod.POST(req);
-  const t1 = performance.now();
-  const body = await res.json();
-  return { status: res.status, body, durationMs: t1 - t0 };
-}
-
-export async function dispatchFaydaUploadUrl(payload: any): Promise<{
-  status: number;
-  body: any;
-  durationMs: number;
-}> {
-  const routeMod = await import('../../src/app/api/user/fayda-upload-url/route');
-  const req = new Request('https://spacematch.local/api/user/fayda-upload-url', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const t0 = performance.now();
-  const res = await routeMod.POST(req);
-  const t1 = performance.now();
-  const body = await res.json();
-  return { status: res.status, body, durationMs: t1 - t0 };
-}
-
-export async function dispatchVerifyFaydaQr(payload: any): Promise<{
-  status: number;
-  body: any;
-  durationMs: number;
-}> {
-  const routeMod = await import('../../src/app/api/user/verify-fayda-qr/route');
-  const req = new Request('https://spacematch.local/api/user/verify-fayda-qr', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

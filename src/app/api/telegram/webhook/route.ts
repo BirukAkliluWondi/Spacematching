@@ -94,7 +94,6 @@ import {
  isOnboardingCallback,
  isOnboardingSession,
 } from '@/lib/bot/onboarding';
-import { persistFaydaVerification } from '@/lib/fayda-verification';
 import {
   OCCUPATION_PRESETS,
   TYPE_CUSTOM_JOB_BUTTON_LABEL,
@@ -104,19 +103,14 @@ import {
   toggleJobSelection,
 } from '@/lib/occupation';
 import {
- verifyFaydaPhotoUpload,
- extractMediaFileFromMessage,
- downloadTelegramFile,
- FAYDA_ERROR_GUIDANCE,
- type FaydaVerificationResult,
- type FaydaSuccessResult,
-} from '@/lib/bot/fayda-photo-verifier';
+  extractMediaFileFromMessage,
+  downloadTelegramFile,
+} from '@/lib/telegram-media';
 import { getLanguage, I18N, SupportedLang } from '@/lib/bot-i18n';
 import {
   generateStartCardPng,
   generatePostBranchCardPng,
   generateMembershipCardPng,
-  generateFaydaCardPng,
   generateSearchCardPng,
   generateMyListingsCardPng,
   generateCongratulationsCardPng,
@@ -153,24 +147,6 @@ const _savedPhoneCache = new ResilientMemoryCache<string>({
   defaultTtlMs: 5 * 60 * 1000,
   defaultStaleIfErrorMs: 0,
 });
-
-// Module-level cache for Fayda verification status to eliminate repeated database round-trips
-const _faydaStatusCache = new Map<number, { isVerified: boolean; expiresAt: number }>();
-export function setFaydaStatusCache(chatId: number, isVerified: boolean) {
- const ttl = isVerified ? 60 * 60 * 1000 : 30 * 1000;
- if (_faydaStatusCache.size >= 5000) {
- const now = Date.now();
- for (const [id, entry] of _faydaStatusCache.entries()) {
- if (now > entry.expiresAt || _faydaStatusCache.size >= 5000) {
- _faydaStatusCache.delete(id);
- }
- }
- }
- _faydaStatusCache.set(chatId, { isVerified, expiresAt: Date.now() + ttl });
-}
-export function invalidateFaydaStatusCache(chatId: number) {
- _faydaStatusCache.delete(chatId);
-}
 
 // Module-level deduplication lock to guarantee idempotent match contact unlocks under rapid concurrent clicks
 const _activeMatchUnlocks = new Set<string>();
@@ -247,21 +223,6 @@ export async function POST(request: Request) {
  };
 
   // Uses module-level _telegramFileIdCache (~40ms hits vs ~2000ms multipart re-upload)
-
-  // Helper to load official Fayda backside sample photo
-  const getFaydaBacksideSampleBuffer = (): Buffer => {
-    const candidates = [
-      path.join(process.cwd(), 'public', 'images', 'fayda_sample_back.png'),
-      path.join(process.cwd(), 'public', 'fayda_sample_back.png'),
-      path.join(process.cwd(), 'public', 'fayda-sample-back.jpg'),
-    ];
-    for (const p of candidates) {
-      if (fs.existsSync(/*turbopackIgnore: true*/ p)) {
-        return fs.readFileSync(/*turbopackIgnore: true*/ p);
-      }
-    }
-    return Buffer.alloc(0);
-  };
 
   // Helper to send photo buffer with file_id caching, keep-alive and network timeout guard
   const sendTelegramPhotoBuffer = async (
@@ -951,7 +912,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  await sendOrEditCard(chatId, dossierText, dossierButtons, messageIdToEdit);
  };
 
- // Helper: Render full Fayda & identity dossier for an admin
+ // Helper: Render resident dossier for an admin
  const renderAdminUserDossier = async (
  chatId: number,
  targetTelegramId: number,
@@ -978,54 +939,13 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  return;
  }
 
- // Parse rich Fayda metadata if stored in fayda_document_url
- let faydaMeta: any = null;
- if (user?.fayda_document_url && typeof user.fayda_document_url === 'string' && user.fayda_document_url.startsWith('{')) {
- try {
- faydaMeta = JSON.parse(user.fayda_document_url);
- } catch {}
- }
-
- const isVerified = user?.fayda_status === 'verified' || prof?.kyc_status === 'verified';
- const isPending = user?.fayda_status === 'pending' || prof?.kyc_status === 'pending';
- const faydaStatusBadge = isVerified
- ? 'VERIFIED (Cryptographic NIDP RS256)'
- : isPending
- ? 'Pending Review / በመጠባበቅ ላይ'
- : ' UNVERIFIED';
-
  const officialName =
- faydaMeta?.full_name ||
  prof?.full_name ||
  [user?.first_name, user?.last_name].filter(Boolean).join(' ') ||
  'Not provided';
 
  const telegramName = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || 'N/A';
- const fanNumber = faydaMeta?.fan || user?.fayda_id_number || 'None on file';
- const gender = faydaMeta?.gender || prof?.gender || user?.gender || 'Not specified';
- const dob = faydaMeta?.date_of_birth || faydaMeta?.dob || 'Not captured / Pre-V4';
-
- let verifiedDate = 'N/A';
- const rawVerifiedAt = user?.fayda_verified_at || faydaMeta?.verified_at;
- if (rawVerifiedAt) {
- try {
- verifiedDate = new Date(rawVerifiedAt).toLocaleString('en-US', {
- timeZone: 'Africa/Addis_Ababa',
- dateStyle: 'medium',
- timeStyle: 'short',
- }) + ' EAT';
- } catch {
- verifiedDate = String(rawVerifiedAt);
- }
- } else if (isVerified) {
- verifiedDate = 'Verified';
- }
-
- const verificationSource = faydaMeta?.verified_source
- ? (faydaMeta.verified_source.includes('qr')
- ? 'Offline RS256 Digital Signature (NIDP Public Key)'
- : 'Fayda Verhoeff Checksum Engine')
- : (isVerified ? 'Fayda Verification Engine' : 'Unverified');
+ const gender = prof?.gender || user?.gender || 'Not specified';
 
  const tgUsername = user?.username
  ? `@${user.username}`
@@ -1053,21 +973,13 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  ? new Date(user?.created_at || prof?.created_at).toLocaleDateString('en-US', { dateStyle: 'medium' })
  : 'Unknown';
 
- const dossierText = `<b>SpaceMatch Admin · Fayda Resident Dossier</b>
+ const dossierText = `<b>SpaceMatch Admin · Resident Dossier</b>
 
 ━━━━━━━━━━━━━━━━━━━━━
-<b>OFFICIAL RESIDENT IDENTITY</b>
+<b>RESIDENT PROFILE</b>
 • <b>Full Name:</b> <b>${escapeHtml(officialName)}</b>
 • <b>Telegram Name:</b> ${escapeHtml(telegramName)}
-• <b>Official Gender:</b> ${escapeHtml(gender)}
-• <b>Date of Birth:</b> <code>${escapeHtml(dob)}</code>
-
-━━━━━━━━━━━━━━━━━━━━━
-<b>FAYDA NATIONAL ID RECORD</b>
-• <b>Fayda Status:</b> <b>${faydaStatusBadge}</b>
-• <b>Fayda FAN (16-Digit):</b> <code>${escapeHtml(fanNumber)}</code>
-• <b>Verification Method:</b> ${escapeHtml(verificationSource)}
-• <b>Verified Date:</b> <code>${escapeHtml(verifiedDate)}</code>
+• <b>Gender:</b> ${escapeHtml(gender)}${prof?.age ? `\n• <b>Age:</b> <code>${escapeHtml(String(prof.age))}</code>` : ''}
 
 ━━━━━━━━━━━━━━━━━━━━━
 <b>ACCOUNT & CONTACT DETAILS</b>
@@ -1101,7 +1013,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  await sendOrEditCard(chatId, dossierText, dossierButtons, messageIdToEdit);
  };
 
- // Helper: Execute Admin User & Fayda Search
+ // Helper: Execute Admin User Search
  const executeAdminUserSearch = async (
  chatId: number,
  rawQuery: string,
@@ -1111,7 +1023,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  if (!cleanText) {
  await sendOrEditCard(
  chatId,
- `<b>Please provide a name, username, or Fayda ID to search.</b>`,
+ `<b>Please provide a name, username, phone number, or Telegram ID to search.</b>`,
  [
  [{ text: 'Search User', callback_data: 'admin_search_user_prompt' }],
  [{ text: 'Back to Admin Menu', callback_data: 'admin_menu' }],
@@ -1139,18 +1051,25 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  supabaseAdmin
  .from('users')
  .select('*')
- .or(`first_name.ilike.%${safeText}%,last_name.ilike.%${safeText}%,username.ilike.%${safeText}%,fayda_document_url.ilike.%${safeText}%`)
+ .or(`first_name.ilike.%${safeText}%,last_name.ilike.%${safeText}%,username.ilike.%${safeText}%,phone_number.ilike.%${safeText}%`)
  .limit(25)
  );
  }
 
- // 2. Unspaced / stripped FAN digits search (>= 3 digits)
+ // 2. Digits search across phone_number
  if (cleanDigits.length >= 3 && /\d{3,}/.test(cleanDigits)) {
  userQueries.push(
  supabaseAdmin
  .from('users')
  .select('*')
- .or(`fayda_id_number.ilike.%${cleanDigits}%,fayda_document_url.ilike.%${cleanDigits}%`)
+ .ilike('phone_number', `%${cleanDigits}%`)
+ .limit(25)
+ );
+ profileQueries.push(
+ supabaseAdmin
+ .from('profiles')
+ .select('*')
+ .ilike('phone_number', `%${cleanDigits}%`)
  .limit(25)
  );
  }
@@ -1159,25 +1078,25 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  supabaseAdmin
  .from('users')
  .select('*')
- .or(`fayda_id_number.ilike.%${digitOnly}%,fayda_document_url.ilike.%${digitOnly}%`)
+ .ilike('phone_number', `%${digitOnly}%`)
  .limit(25)
  );
  }
 
- // 3. Multi-word name token search across first_name, last_name, fayda_document_url
+ // 3. Multi-word name token search across first_name, last_name
  if (safeTokens.length > 1) {
  for (const token of safeTokens.slice(0, 4)) {
  userQueries.push(
  supabaseAdmin
  .from('users')
  .select('*')
- .or(`first_name.ilike.%${token}%,last_name.ilike.%${token}%,fayda_document_url.ilike.%${token}%`)
+ .or(`first_name.ilike.%${token}%,last_name.ilike.%${token}%`)
  .limit(20)
  );
  }
  }
 
- // 4. Exact / numeric telegram_id search (guard against 16-digit Fayda FAN precision loss)
+ // 4. Exact / numeric telegram_id search
  if (isNumeric && cleanDigits.length <= 15) {
  const num = Number(cleanDigits);
  if (Number.isSafeInteger(num)) {
@@ -1294,7 +1213,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  if (map.size === 0) {
  await sendOrEditCard(
  chatId,
- `<b>No Users Found</b>\n\nNo resident or Fayda record was found matching <code>${escapeHtml(rawQuery)}</code>.\n\n Try searching by first name, last name, Telegram @username, or 16-digit Fayda FAN.`,
+ `<b>No Users Found</b>\n\nNo resident record was found matching <code>${escapeHtml(rawQuery)}</code>.\n\nTry searching by first name, last name, Telegram @username, phone number, or Telegram ID.`,
  [
  [{ text: 'Search Another Name', callback_data: 'admin_search_user_prompt' }],
  [{ text: 'Back to Admin Menu', callback_data: 'admin_menu' }],
@@ -1313,31 +1232,22 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
 
  // If multiple matches, show selection list
  const matches = Array.from(map.entries()).slice(0, 10);
- let listText = `<b>Matching Users for "${escapeHtml(rawQuery)}" (${map.size} found)</b>\n\nSelect a resident below to view their complete Fayda dossier:\n\n`;
+ let listText = `<b>Matching Users for "${escapeHtml(rawQuery)}" (${map.size} found)</b>\n\nSelect a resident below to view their complete dossier:\n\n`;
 
  const buttons: any[] = [];
  for (const [tgId, data] of matches) {
- let docFullName: string | null = null;
- if (data.user?.fayda_document_url && typeof data.user.fayda_document_url === 'string' && data.user.fayda_document_url.startsWith('{')) {
- try {
- docFullName = JSON.parse(data.user.fayda_document_url).full_name;
- } catch {}
- }
+   const name =
+     data.profile?.full_name ||
+     [data.user?.first_name, data.user?.last_name].filter(Boolean).join(' ') ||
+     `ID: ${tgId}`;
 
- const name =
- data.profile?.full_name ||
- docFullName ||
- [data.user?.first_name, data.user?.last_name].filter(Boolean).join(' ') ||
- `ID: ${tgId}`;
+   const handle = data.user?.username
+     ? `@${data.user.username}`
+     : data.profile?.telegram_username
+     ? `@${data.profile.telegram_username.replace('@', '')}`
+     : `<code>${tgId}</code>`;
 
- const handle = data.user?.username
- ? `@${data.user.username}`
- : data.profile?.telegram_username
- ? `@${data.profile.telegram_username.replace('@', '')}`
- : `<code>${tgId}</code>`;
-
- const isVerified = data.user?.fayda_status === 'verified' || data.profile?.kyc_status === 'verified';
- const badge = isVerified ? 'Verified' : 'Pending';
+   const badge = data.profile?.status === 'active' ? 'Active' : data.user?.phone_number ? 'Phone Verified' : 'Registered';
 
  listText += `• <b>${escapeHtml(name)}</b> (${handle}) — ${badge}\n`;
  buttons.push([
@@ -1391,38 +1301,6 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  return sendRes?.result?.message_id;
  };
 
- // Helper to check if a user is verified via Fayda
- const isUserFaydaVerified = async (chatId: number): Promise<boolean> => {
- // Only negative synthetic concierge profile IDs (-1...-99999999) can ever be DB-verified; never auto-bypass Telegram group chat IDs
- if (chatId <= 0) return false;
- const now = Date.now();
- const cached = _faydaStatusCache.get(chatId);
- if (cached) {
- if (cached.expiresAt > now) {
- return cached.isVerified;
- }
- _faydaStatusCache.delete(chatId);
- }
-
- try {
- const userRes = await supabaseAdmin
- .from('users')
- .select('fayda_status, fayda_id_number')
- .eq('telegram_id', chatId)
- .maybeSingle();
-
- const isVerified = userRes.data?.fayda_status === 'verified' && Boolean(userRes.data?.fayda_id_number?.trim());
- // Never cache negative unverified status: user may verify immediately via Mini App / separate Lambda
- if (isVerified) {
-   setFaydaStatusCache(chatId, true);
- }
- return isVerified;
- } catch (err) {
- console.error('Error checking Fayda verification status:', err);
- }
- return false;
- };
-
  // Helper: Sanitized Draft Builder (Prevents stale target_id / foreign flow fields leaking across workflows)
   const buildCleanFlowDraft = (
     chatId: number,
@@ -1438,486 +1316,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     };
   };
 
- // Helper: Universal Fayda Gate Card
-  const sendFaydaGateCard = async (
-    chatId: number,
-    targetAction: string,
-    messageIdToEdit?: number,
-    contextOverride?: Record<string, any>
-  ): Promise<number | undefined> => {
-    const session = getSession(chatId);
-    const lang = getLanguage(session.draft_data, chatId);
-    const mergedDraft: Record<string, any> = {
-      ...(session.draft_data || {}),
-      ...(contextOverride || {}),
-      card_msg_id: messageIdToEdit || session.draft_data?.card_msg_id,
-      target_action: targetAction,
-      why_fayda_return: 'standalone_gate',
-    };
-
-    await saveSession({
-      telegram_id: chatId,
-      step: 'awaiting_standalone_fayda_fan',
-      draft_data: mergedDraft,
-      updated_at: new Date().toISOString(),
-    }, true);
-
-    const gateText = `<b>Upload Back of Fayda ID / የፋይዳ ካርድዎን ጀርባ ይላኩ</b>\n\n<blockquote>Like shown in the sample photo above, please upload a clear photo of the BACK of your Fayda card showing the official QR code.\n\nከላይ በምስሉ ላይ እንደሚታየው፣ ይፋዊው የQR ኮድ የሚገኝበትን የፋይዳ ካርድዎን ጀርባ ፎቶ አንስተው ይላኩ።</blockquote>\n\n⚡ <b>Verified instantly via QR · Zero documents stored</b>\n⚡ <b>በQR ወዲያው ይረጋገጣል · ምንም አይነት ፎቶ በሲስተሙ አይቀመጥም</b>`;
-
-    // Strict Grid Symmetry: 2-Column Action Grid
-    const inlineKeyboard = [
-      [{ text: 'Why Fayda? / ለምን ፋይዳ?', callback_data: 'why_fayda_id' }],
-      [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-    ];
-
-    let activeId: number | null | undefined = null;
-
-    if (ENABLE_DYNAMIC_START_IMAGE) {
-      try {
-        const sampleBuffer = getFaydaBacksideSampleBuffer();
-        const sendBuffer = sampleBuffer && sampleBuffer.length > 0 ? sampleBuffer : await generateFaydaCardPng();
-        if (messageIdToEdit) {
-          sendTelegram('deleteMessage', { chat_id: chatId, message_id: messageIdToEdit }).catch(() => {});
-        }
-        const photoRes = await sendTelegramPhotoBuffer(chatId, sendBuffer, gateText, inlineKeyboard, 'fayda_sample_card_back_v2');
-        if (photoRes?.ok && photoRes.result?.message_id) {
-          activeId = photoRes.result.message_id;
-        }
-      } catch (err) {
-        console.warn('Sample image send failed for Fayda gate:', err);
-      }
-    }
-
-    if (!activeId) {
-      activeId = await sendOrEditCard(chatId, gateText, inlineKeyboard, messageIdToEdit);
-    }
-
-    if (activeId && activeId !== messageIdToEdit) {
-      await saveSession({
-        telegram_id: chatId,
-        step: 'awaiting_standalone_fayda_fan',
-        draft_data: { ...mergedDraft, card_msg_id: activeId },
-        updated_at: new Date().toISOString(),
-      }, true);
-    }
-
-    return activeId;
- };
-
- const calculateAgeFromDob = (dobStr?: string | null): number | null => {
- if (!dobStr) return null;
- const clean = dobStr.trim();
- let birthDate: Date | null = null;
- if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(clean)) {
- const parts = clean.split(/[-/.]/);
- birthDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
- } else if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}/.test(clean)) {
- const parts = clean.split(/[-/.]/);
- const p0 = parseInt(parts[0], 10);
- const p1 = parseInt(parts[1], 10);
- const year = parseInt(parts[2], 10);
- if (p1 > 12 && p0 <= 12) {
- birthDate = new Date(year, p0 - 1, p1);
- } else {
- birthDate = new Date(year, p1 - 1, p0);
- }
- } else {
- const parsed = Date.parse(clean);
- if (!isNaN(parsed)) birthDate = new Date(parsed);
- }
- if (!birthDate || isNaN(birthDate.getTime())) return null;
- const today = new Date();
- let age = today.getFullYear() - birthDate.getFullYear();
- const m = today.getMonth() - birthDate.getMonth();
- if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
- age--;
- }
- return age >= 0 && age < 130 ? age : null;
- };
-
- const sendVerifiedFaydaDossierCard = async (
- chatId: number,
- lang: string = 'en',
- messageIdToEdit?: number
- ): Promise<number | undefined> => {
- const isAm = lang === 'am';
-
- const [userRes, profileRes] = await Promise.all([
- supabaseAdmin
- .from('users')
- .select('fayda_id_number, fayda_status, fayda_document_url, gender, first_name, last_name')
- .eq('telegram_id', chatId)
- .maybeSingle(),
- supabaseAdmin
- .from('profiles')
- .select('full_name, gender, age')
- .eq('telegram_id', chatId)
- .maybeSingle(),
- ]);
-
- const user = userRes.data;
- const prof = profileRes.data;
-
- // Strict Database Guard: Do not display verified card unless row exists in database with verified status and non-empty FAN
- if (!user || user.fayda_status !== 'verified' || !user.fayda_id_number?.trim()) {
- console.warn(`[sendVerifiedFaydaDossierCard] Refusing to render verified card for unverified or unpersisted user tgId ${chatId}`);
- return await sendFaydaGateCard(chatId, 'access all SpaceMatch verified features', messageIdToEdit);
- }
-
- let faydaMeta: any = null;
- if (user?.fayda_document_url && typeof user.fayda_document_url === 'string' && user.fayda_document_url.startsWith('{')) {
- try {
- faydaMeta = JSON.parse(user.fayda_document_url);
- } catch {}
- }
-
- const officialName =
- faydaMeta?.full_name ||
- prof?.full_name ||
- [user?.first_name, user?.last_name].filter(Boolean).join(' ') ||
- 'Verified Resident / የተረጋገጠ ነዋሪ';
-
- const rawDob = faydaMeta?.date_of_birth || faydaMeta?.dob;
- const computedAge = calculateAgeFromDob(rawDob);
- const effectiveAge = computedAge !== null ? computedAge : (prof?.age || null);
- let dobDisplay = 'Not recorded / ያልተገለጸ';
- if (rawDob && effectiveAge !== null) {
- dobDisplay = `${rawDob} (Age ${effectiveAge} / ዕድሜ ${effectiveAge})`;
- } else if (rawDob) {
- dobDisplay = rawDob;
- } else if (effectiveAge !== null) {
- dobDisplay = `Age ${effectiveAge} / ዕድሜ ${effectiveAge}`;
- }
-
- const rawGender = faydaMeta?.gender || prof?.gender || user?.gender || '';
- let genderDisplay = 'Not specified / ያልተገለጸ';
- if (rawGender) {
- const gLow = rawGender.toLowerCase();
- if (gLow.startsWith('m') || gLow.startsWith('ወ')) {
- genderDisplay = 'Male / ወንድ';
- } else if (gLow.startsWith('f') || gLow.startsWith('ሴ')) {
- genderDisplay = 'Female / ሴት';
- } else {
- genderDisplay = rawGender;
- }
- }
-
- const rawFan = (faydaMeta?.fan || user?.fayda_id_number || '').replace(/\D/g, '');
- let maskedFan = '•••• •••• ••••';
- if (rawFan.length >= 8) {
- maskedFan = `${rawFan.slice(0, 4)} •••• •••• ${rawFan.slice(-4)}`;
- } else if (rawFan.length >= 4) {
- maskedFan = `•••• •••• ${rawFan.slice(-4)}`;
- } else if (rawFan) {
- maskedFan = rawFan;
- }
-
- const cardText = `<b>Fayda Verified / ፋይዳዎ ተረጋግጧል</b>\n\n<blockquote>Photo verified in RAM and deleted immediately.\nፎቶው በሚሞሪ ተረጋግጦ ወዲያውኑ ተሰርዟል።</blockquote>\n\n• <b>Name / ስም:</b> <b>${escapeHtml(officialName)}</b>\n• <b>FAN:</b> <code>${escapeHtml(maskedFan)}</code>\n• <b>DOB:</b> <code>${escapeHtml(dobDisplay)}</code>\n• <b>Gender / ጾታ:</b> <code>${escapeHtml(genderDisplay)}</code>`.trim();
-
- const inlineKeyboard = [
- [
- {
- text: 'Search Roommates / የቤት አጋር ፈልግ >',
- callback_data: 'search_roommate_start',
- },
- ],
- [
-   {
- text: 'Post Profile / መረጃ ልለጥፍ',
- callback_data: 'post_profile_start',
- },
- ],
- [
-   {
- text: 'Why Fayda ID? / ለምን ፋይዳ?',
- callback_data: 'why_fayda_id',
- },
- ],
- [
- {
- text: 'Main Menu / ዋና ማውጫ',
- callback_data: 'nav_start',
- },
- ],
- ];
-
- return await sendOrEditCard(chatId, cardText, inlineKeyboard, messageIdToEdit);
- };
-
- // Helper: Unified Fayda Photo & Document Verification using fayda-photo-verifier
- const verifyFaydaMediaFromTelegram = async (message: any, targetChatId?: number): Promise<FaydaVerificationResult> => {
- const media = extractMediaFileFromMessage(message);
- if (!media) {
- return {
- success: false,
- errorCode: 'NO_QR_FOUND',
- messageAm: FAYDA_ERROR_GUIDANCE.NO_QR_FOUND.am,
- messageEn: FAYDA_ERROR_GUIDANCE.NO_QR_FOUND.en,
- message: `${FAYDA_ERROR_GUIDANCE.NO_QR_FOUND.en}\n\n${FAYDA_ERROR_GUIDANCE.NO_QR_FOUND.am}`,
- error: 'No photo or document found in message.',
- };
- }
- if ('error' in media) {
- return {
- success: false,
- errorCode: media.error,
- messageAm: media.messageAm,
- messageEn: media.messageEn,
- message: `${media.messageEn}\n\n${media.messageAm}`,
- error: media.messageEn,
- };
- }
- try {
- const buffer = await downloadTelegramFile(media.fileId);
- return await verifyFaydaPhotoUpload(buffer, targetChatId);
- } catch (err: any) {
- console.error('[verifyFaydaMediaFromTelegram] download or verify error:', err);
- if (err?.message === 'FILE_TOO_LARGE') {
- return {
- success: false,
- errorCode: 'FILE_TOO_LARGE',
- messageAm: FAYDA_ERROR_GUIDANCE.FILE_TOO_LARGE.am,
- messageEn: FAYDA_ERROR_GUIDANCE.FILE_TOO_LARGE.en,
- message: FAYDA_ERROR_GUIDANCE.FILE_TOO_LARGE.bilingual,
- };
- }
- return {
- success: false,
- errorCode: 'QR_UNREADABLE',
- messageAm: FAYDA_ERROR_GUIDANCE.QR_UNREADABLE.am,
- messageEn: FAYDA_ERROR_GUIDANCE.QR_UNREADABLE.en,
- message: FAYDA_ERROR_GUIDANCE.QR_UNREADABLE.bilingual,
- error: err?.message,
- };
- }
- };
-
- // Helper: Instant Pure QR Fayda Verification (Zero Biometrics / Zero Admin Wait)
- const finalizeFaydaVerification = async (
- chatId: number,
- photoResult: FaydaSuccessResult,
- originStep: string,
- currentDraft: Record<string, any> = {},
- activeMsgId?: number,
- extraParams: Record<string, any> = {},
- fromUser?: any
- ): Promise<number | void | undefined> => {
- const lang = getLanguage(currentDraft, chatId);
-
- const cleanFan = String(photoResult.fan || '').replace(/[\s-]/g, '').trim();
- const fullName = photoResult.fullName || '';
-
- await persistFaydaVerification(chatId, cleanFan, fullName, {
- gender: photoResult.gender,
- dob: photoResult.dob,
- verifiedSource: photoResult.verifiedSource || 'telegram_qr_rs256_pure',
- from: fromUser,
- });
-
- // Strict Database Read-Back Guard
- const cleanExpectedFan = cleanFan.replace(/\D/g, '');
- const { data: dbCheck } = await supabaseAdmin
- .from('users')
- .select('fayda_status, fayda_id_number')
- .eq('telegram_id', chatId)
- .maybeSingle();
-
- const dbFan = (dbCheck?.fayda_id_number || '').replace(/\D/g, '');
- const isReadBackValid = dbCheck?.fayda_status === 'verified' && dbFan === cleanExpectedFan;
-
- if (!isReadBackValid) {
- console.error(`[Fayda] DB read-back failed for tgId ${chatId}. Expected ${cleanExpectedFan}, got ${dbFan}, status: ${dbCheck?.fayda_status}`);
- return await sendOrEditCard(
- chatId,
- `<b>Verification Registry Failed / የማረጋገጫ ምዝገባ አልተሳካም</b>\n\n<blockquote>Your Fayda verification could not be confirmed in the database. Please try again. / የፋይዳ መረጃዎ በስርዓቱ ውስጥ ሊረጋገጥ አልቻለም። እባክዎ እንደገና ይሞክሩ።</blockquote>`,
- [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
- activeMsgId
- );
- }
-
- setFaydaStatusCache(chatId, true);
-
- // Always deliver an explicit visible confirmation that Fayda verification succeeded before continuing
- const shouldSendExplicitBanner = originStep !== 'universal_photo' && originStep !== 'idle';
- if (shouldSendExplicitBanner) {
- const maskedFaydaFan = cleanFan.length >= 4 ? `•••• •••• ${cleanFan.slice(-4)}` : 'Verified';
- await tgSend(
- chatId,
- `✅ <b>Fayda Verification Successful! / የፋይዳ መታወቂያዎ በተሳካ ሁኔታ ተረጋግጧል!</b>\n\n<blockquote>• <b>Status / ሁኔታ:</b> Verified Resident / የተረጋገጠ ነዋሪ${fullName ? `\n• <b>Name / ስም:</b> ${escapeHtml(fullName)}` : ''}\n• <b>ID / መለያ:</b> <code>${escapeHtml(maskedFaydaFan)}</code></blockquote>`
- );
- }
- // Never edit an older message above the Fayda confirmation banner — open subsequent cards cleanly below it
- const nextStepMsgId: number | undefined = shouldSendExplicitBanner ? undefined : activeMsgId;
-
- const targetMatchId = extraParams.target_match_id || currentDraft.target_match_id || currentDraft.match_id;
- if (targetMatchId) {
- await clearSession(chatId);
- const { data: match } = await supabaseAdmin
- .from('matches')
- .select('*, requester:requester_id(telegram_id, gender, budget_min, budget_max, locations, display_code), target:target_id(telegram_id, display_code)')
- .eq('id', targetMatchId)
- .single();
-
- if (!match || match.status !== 'pending_acceptance') {
- return await sendOrEditCard(
- chatId,
- `<b>Fayda Verified / ፋይዳ ተረጋግጧል</b>\n\n<blockquote>However, this match request is no longer pending. / ነገር ግን ይህ የግንኙነት ጥያቄ በአሁኑ ሰዓት ክፍት አይደለም።</blockquote>`,
- [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
- nextStepMsgId
- );
- }
-
- const targetOwnerTgId = Number((match.target as any)?.telegram_id || 0);
- const adminList = await getAdminIds();
- if (!adminList.includes(chatId) && (targetOwnerTgId <= 0 || targetOwnerTgId !== chatId)) {
- return await sendOrEditCard(
- chatId,
- `<b>Unauthorized / ያልተፈቀደ</b>\n\n<blockquote>Only the recipient of this request can accept it. / ይህንን የግንኙነት ጥያቄ መቀበል የሚችለው ተቀባዩ ብቻ ነው።</blockquote>`,
- [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
- nextStepMsgId
- );
- }
-
- // Enforce Invariant 8: Requester must hold an active 100 ETB 3-Month Pass (fail closed if missing)
- const reqTgId = Number((match.requester as any)?.telegram_id || 0);
- const reqMem = reqTgId > 0 ? await getUserMembershipStatus(reqTgId) : { isActive: false };
- if (!reqMem.isActive) {
- return await sendOrEditCard(
- chatId,
- `<b>Fayda Verified / ፋይዳ ተረጋግጧል</b>\n\n<blockquote>The requesting member has not yet activated their 3-Month Membership Pass. Contacts cannot be revealed until their pass is active.\n\nይህንን ጥያቄ የላከው አባል እስካሁን የአባልነት ክፍያውን ስላላጠናቀቀ አድራሻዎችን መክፈት አይቻልም።</blockquote>`,
- [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
- nextStepMsgId
- );
- }
-
- return await revealMutualMatchContacts(targetMatchId, chatId, nextStepMsgId);
- }
-
- const isSeekerFlow =
- extraParams.is_seeker_wizard ||
- currentDraft.is_seeker_wizard ||
- originStep === 'dyn_card_fayda_fan' ||
- (originStep === 'awaiting_seeker_fayda_upload' && (currentDraft.budget_min || currentDraft.locations || currentDraft.age));
-
- if (isSeekerFlow) {
- const updatedSeekerDraft = {
- ...currentDraft,
- ...extraParams,
- ...(shouldSendExplicitBanner ? { card_msg_id: undefined } : {}),
- lang,
- fayda_number: cleanFan,
- fayda_status: 'verified',
- full_name: fullName || currentDraft.full_name,
- gender: photoResult.gender || currentDraft.gender,
- };
- return await completeSeekerOnboarding(chatId, updatedSeekerDraft, nextStepMsgId, fromUser);
- }
-
- const returnFlow = extraParams.return_flow || currentDraft.return_flow;
- const returnMeta = extraParams.return_meta || currentDraft.return_meta || {};
-
- if (returnFlow === 'post_seeker') {
-   const cleanSeekerDraft = buildCleanFlowDraft(chatId, currentDraft, {
-     mode: 'post_to_channel',
-     listing_category: 'seeker',
-     ...(shouldSendExplicitBanner ? { card_msg_id: undefined } : {}),
-     full_name: fullName || currentDraft.full_name,
-     fayda_number: cleanFan,
-     fayda_status: 'verified',
-   });
-   await sendDynamicCardStep1Age(chatId, cleanSeekerDraft, nextStepMsgId);
-   return nextStepMsgId;
- }
- if (returnFlow === 'req_connect' && returnMeta.targetId) {
-   const { data: myP } = await supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle();
-   const seededReqDraft = {
-     ...(myP || {}),
-     ...(shouldSendExplicitBanner ? { card_msg_id: undefined } : {}),
-     target_id: returnMeta.targetId,
-     target_code: returnMeta.targetCode,
-     target_locations: returnMeta.targetLocations,
-     target_budget: returnMeta.targetBudgetStr,
-     lang,
-     full_name: fullName || myP?.full_name || currentDraft.full_name,
-     fayda_number: cleanFan,
-     fayda_status: 'verified',
-   };
-   await routeNextMissingSeekerStep(chatId, seededReqDraft, nextStepMsgId, fromUser);
-   return nextStepMsgId;
- }
- if (returnFlow === 'post_space' || returnFlow === 'post_space_prop' || returnFlow === 'prop_type') {
-   await sendHaveRoomAdminDirectCard(chatId, nextStepMsgId);
-   return nextStepMsgId;
- }
- if (returnFlow === 'unlock_contact' && returnMeta.targetId) {
-   await clearSession(chatId);
-   await sendUnlockPaywallCard(chatId, returnMeta.targetId, returnMeta.targetType === 'space_listing' ? 'space_listing' : 'roommate_profile', nextStepMsgId);
-   return nextStepMsgId;
- }
- if (returnFlow === 'search_unlock_contact' && returnMeta.targetProfileId) {
-   await routeNextMissingSeekerStep(
-     chatId,
-     { ...currentDraft, ...(shouldSendExplicitBanner ? { card_msg_id: undefined } : {}), target_id: returnMeta.targetProfileId },
-     nextStepMsgId,
-     fromUser
-   );
-   return nextStepMsgId;
- }
- if (returnFlow === 'confirm_match' && returnMeta.targetProfileId) {
-   const returnPostCtx: ListingPostContext = {
-     listingCode: returnMeta.targetDisplayCode || returnMeta.target_code || null,
-     channelMessageId: returnMeta.targetChannelMessageId ?? null,
-     postTimestamp: returnMeta.targetPostAt || null,
-   };
-   await clearSession(chatId);
-   const pass = await getUserMembershipStatus(chatId);
-   if (!pass.isActive) {
-     await sendMembershipPaywallCard(chatId, 'connect_request', { targetProfileId: returnMeta.targetProfileId, targetDisplayCode: returnMeta.targetDisplayCode, targetChannelMessageId: returnMeta.targetChannelMessageId, targetPostAt: returnMeta.targetPostAt }, nextStepMsgId);
-   } else {
-     await executeDirectMatchRequest(chatId, returnMeta.targetProfileId, nextStepMsgId, returnPostCtx);
-   }
-   return nextStepMsgId;
- }
-
- // Resume pending paid action (when an unverified user paid 100 ETB pass first and just completed Fayda verification)
- const pendingPurpose = currentDraft.membership_purpose;
- const pendingMeta = currentDraft.membership_metadata || {};
- if (pendingPurpose) {
- const activePass = await getUserMembershipStatus(chatId);
- if (activePass.isActive) {
- if (pendingPurpose === 'post_channel') {
- if (pendingMeta.category === 'space_available' || pendingMeta.isSpace) {
- await submitSpaceListingToAdmin(chatId, { ...pendingMeta, full_name: fullName || pendingMeta.full_name }, nextStepMsgId, fromUser);
- } else {
- await submitSeekerListingToAdmin(chatId, { ...pendingMeta, full_name: fullName || pendingMeta.full_name }, nextStepMsgId, fromUser);
- }
- return nextStepMsgId;
- }
- const targetId = pendingMeta.targetProfileId || pendingMeta.target_id;
- if (pendingPurpose === 'connect_request' && targetId) {
- await clearSession(chatId);
- await executeDirectMatchRequest(chatId, targetId, nextStepMsgId, {
- listingCode: pendingMeta.targetDisplayCode || pendingMeta.target_code || null,
- channelMessageId: pendingMeta.targetChannelMessageId ?? null,
- postTimestamp: pendingMeta.targetPostAt || null,
- });
- return nextStepMsgId;
- }
- } else if (returnFlow === 'submit_space') {
-   await sendMembershipPaywallCard(chatId, 'post_channel', { ...pendingMeta, category: 'space_available', isSpace: true }, nextStepMsgId);
-   return nextStepMsgId;
- } else if (returnFlow === 'submit_seeker') {
-   await sendMembershipPaywallCard(chatId, 'post_channel', { ...pendingMeta, category: 'seeker' }, nextStepMsgId);
-   return nextStepMsgId;
- }
- }
-
- // Standalone or universal photo: clear session and display verified dossier card
- await clearSession(chatId);
- return await sendVerifiedFaydaDossierCard(chatId, lang, nextStepMsgId);
- };
-
- // Helper to format dynamic context header
+  // Helper to format dynamic context header
  const getDynamicContextHeader = (draft: Record<string, any>) => {
  if (draft.target_code) {
  return `<b>Connect with #${draft.target_code}</b>\n\n`;
@@ -2540,10 +1939,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     const summary = `<blockquote>• <b>Budget / በጀት:</b> <b>${escapeHtml(budgetSummaryStr)}</b>\n• <b>Gender / ጾታ:</b> <b>${prefG}</b>\n• <b>House Rules / የቤት ህጎች:</b> ${escapeHtml(houseRulesPreview)}\n• <b>Areas / አካባቢ:</b> <b>${subs}</b></blockquote>`;
     const prompt = 'Tap below to continue / ለመቀጠል ከታች ይጫኑ:';
 
-    const isVerified = await isUserFaydaVerified(chatId);
- const nextBtnText = !isVerified
-      ? 'Proceed to Fayda Verification / ወደ ፋይዳ ማረጋገጫ ቀጥል >'
-      : draft.mode === 'post_to_channel'
+    const nextBtnText = draft.mode === 'post_to_channel'
       ? 'Proceed to Profile Review / ወደ መረጃ ክለሳ ቀጥል >'
       : 'Continue to Connect / ለመገናኘት ቀጥል >';
 
@@ -2559,68 +1955,6 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
     ];
 
     await sendOrEditCard(chatId, `${header}\n\n${summary}\n\n${prompt}`, inlineKeyboard, activeMsgId);
- };
-
- // Step 9: Fayda FAN Verification (Dual-Mode: Type or Camera Scan)
-  const sendDynamicCardStep9FaydaFan = async (
-    chatId: number,
-    draft: Record<string, any>,
-    messageIdToEdit?: number,
-    errorMsg?: string
-  ) => {
-    const activeMsgId = messageIdToEdit || draft.card_msg_id;
-    const lang = getLanguage(draft, chatId);
-
-    await saveSession({
-      telegram_id: chatId,
-      step: 'dyn_card_fayda_fan',
-      draft_data: { ...draft, lang, card_msg_id: activeMsgId, why_fayda_return: 'dyn_card_fayda_fan' },
-      updated_at: new Date().toISOString(),
-    });
-
-    const promptText = '<b>Upload Back of Fayda ID / የፋይዳ ካርድዎን ጀርባ ይላኩ</b>\n\n<blockquote>Like shown in the sample photo above, please upload a clear photo of the BACK of your Fayda card showing the official QR code.\n\nከላይ በምስሉ ላይ እንደሚታየው፣ ይፋዊው የQR ኮድ የሚገኝበትን የፋይዳ ካርድዎን ጀርባ ፎቶ አንስተው ይላኩ።</blockquote>\n\n⚡ <b>Verified instantly via QR · Zero documents stored</b>\n⚡ <b>በQR ወዲያው ይረጋገጣል · ምንም አይነት ፎቶ በሲስተሙ አይቀመጥም</b>';
-    const errBlock = errorMsg ? (/</.test(errorMsg) ? errorMsg : `<b>${escapeHtml(errorMsg)}</b>`) : '';
-    const text = `${errBlock ? `${errBlock}\n\n` : ''}${promptText}`.trim();
-
-    // Strict Grid Symmetry: 2-Column Action Grid
-    const inlineKeyboard = [
-      [{ text: 'Why Fayda? / ለምን ፋይዳ?', callback_data: 'why_fayda_id' }],
-      [{ text: 'Back / ተመለስ', callback_data: 'dyn_back_to_subs' }],
-      [
-        { text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' },
-      ],
-    ];
-
-    let activeId: number | null | undefined = null;
-
-    if (ENABLE_DYNAMIC_START_IMAGE) {
-      try {
-        const sampleBuffer = getFaydaBacksideSampleBuffer();
-        const sendBuffer = sampleBuffer && sampleBuffer.length > 0 ? sampleBuffer : await generateFaydaCardPng();
-        if (activeMsgId) {
-          sendTelegram('deleteMessage', { chat_id: chatId, message_id: activeMsgId }).catch(() => {});
-        }
-        const photoRes = await sendTelegramPhotoBuffer(chatId, sendBuffer, truncateTelegramHtml(text, 1024), inlineKeyboard, 'fayda_sample_card_back_v2');
-        if (photoRes?.ok && photoRes.result?.message_id) {
-          activeId = photoRes.result.message_id;
-        }
-      } catch (err) {
-        console.warn('Sample image send failed for Fayda fan step:', err);
-      }
-    }
-
-    if (!activeId) {
-      activeId = await sendOrEditCard(chatId, text, inlineKeyboard, activeMsgId);
-    }
-
-    if (activeId && activeId !== activeMsgId) {
-      await saveSession({
-        telegram_id: chatId,
-        step: 'dyn_card_fayda_fan',
-        draft_data: { ...draft, lang, card_msg_id: activeId },
-        updated_at: new Date().toISOString(),
-      }, true);
-    }
  };
 
  // Helper: Final Preview Card before publishing to channel
@@ -2751,12 +2085,8 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  first_name: resolvedFirstName,
  last_name: resolvedLastName,
  username: fromUser?.username || null,
- fayda_status: 'verified',
  updated_at: new Date().toISOString(),
  };
- if (draft.fayda_number) {
- userUpsertObj.fayda_id_number = String(draft.fayda_number).replace(/\D/g, '');
- }
 
  const isChannelDraftOnly = draft.mode === 'post_to_channel';
  const preservedProfileCode =
@@ -2930,7 +2260,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  if (!targetProfile) {
  await sendOrEditCard(
  chatId,
- `<b>Fayda Verified / ፋይዳ ተረጋግጧል</b>\n\nHowever, the roommate listing (#${targetCode || 'RM'}) is no longer active.`,
+ `<b>Listing Unavailable / ማስታወቂያው አይገኝም</b>\n\nThe roommate listing (#${targetCode || 'RM'}) is no longer active.`,
  [
  [{ text: 'Find Other Roommates >', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu', callback_data: 'nav_start' }],
@@ -3094,7 +2424,6 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  messageIdToEdit?: number,
  fromUser?: { first_name?: string; last_name?: string; username?: string }
  ) => {
- const isVerified = await isUserFaydaVerified(chatId);
  const activeMsgId = messageIdToEdit || draft.card_msg_id;
  const savedPhone = normalizeEthiopianPhone(draft.phone_number || draft.contact_phone) || (await getSavedUserPhone(chatId));
  const normalizedDraft: Record<string, any> = {
@@ -3125,8 +2454,7 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  normalizedDraft.house_rules &&
  normalizedDraft.phone_number &&
  Array.isArray(normalizedDraft.preferred_subcity) &&
- normalizedDraft.preferred_subcity.length > 0 &&
- isVerified
+ normalizedDraft.preferred_subcity.length > 0
  ) {
  await completeSeekerOnboarding(chatId, { ...normalizedDraft, edit_return_preview: false }, activeMsgId, fromUser);
  return;
@@ -3170,10 +2498,6 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  }
  if (!normalizedDraft.preferred_subcity || (Array.isArray(normalizedDraft.preferred_subcity) && normalizedDraft.preferred_subcity.length === 0)) {
  await sendDynamicCardStep8Subcities(chatId, normalizedDraft, activeMsgId);
- return;
- }
- if (!isVerified) {
- await sendDynamicCardStep9FaydaFan(chatId, normalizedDraft, activeMsgId);
  return;
  }
 
@@ -4170,22 +3494,19 @@ ${postPreview}
  let dbHouseRules = (profile?.house_rules || '').trim();
  let dbJob = (profile?.job || '').trim();
  let dbAge = profile?.age ? String(profile.age) : '';
- let faydaIdNum = '';
- let faydaStatus = (profile?.kyc_status || '').trim();
- let faydaDocUrlRaw = '';
 
- // Fetch real contact & Fayda identity details from users + profiles for real members (telegram_id > 0)
+ // Fetch real contact & profile details from users + profiles for real members (telegram_id > 0)
  if (profile?.telegram_id && profile.telegram_id > 0) {
  try {
  const [uLookup, pLookup] = await Promise.all([
  supabaseAdmin
  .from('users')
- .select('first_name, last_name, phone_number, username, fayda_id_number, fayda_status, fayda_document_url, gender')
+ .select('first_name, last_name, phone_number, username, gender')
  .eq('telegram_id', profile.telegram_id)
  .maybeSingle(),
  supabaseAdmin
  .from('profiles')
- .select('full_name, phone_number, telegram_username, gender, roommate_traits, kyc_status')
+ .select('full_name, phone_number, telegram_username, gender, roommate_traits')
  .eq('telegram_id', profile.telegram_id)
  .maybeSingle(),
  ]);
@@ -4204,7 +3525,6 @@ ${postPreview}
  }
  if (!dbGender && dbProfile.gender && dbProfile.gender !== 'Member') dbGender = dbProfile.gender.trim();
  if (!traitsRaw && dbProfile.roommate_traits) traitsRaw = dbProfile.roommate_traits.trim();
- if (!faydaStatus && dbProfile.kyc_status) faydaStatus = dbProfile.kyc_status.trim();
  }
 
  if (dbUser) {
@@ -4221,36 +3541,13 @@ ${postPreview}
  if (dbUser.gender && (!dbGender || dbGender === 'Member')) {
  dbGender = String(dbUser.gender).trim();
  }
- if (dbUser.fayda_id_number) faydaIdNum = String(dbUser.fayda_id_number).trim();
- if (dbUser.fayda_status) faydaStatus = String(dbUser.fayda_status).trim();
- if (dbUser.fayda_document_url) faydaDocUrlRaw = String(dbUser.fayda_document_url).trim();
  }
  } catch (err) {
  console.warn('[resolveContactDossier] users/profiles lookup warning:', err);
  }
  }
 
- let faydaMeta: Record<string, any> = {};
- if (faydaDocUrlRaw && faydaDocUrlRaw.startsWith('{')) {
- try {
- faydaMeta = JSON.parse(faydaDocUrlRaw) || {};
- } catch {}
- }
-
- const faydaOfficialName = String(faydaMeta.full_name || '').trim();
- const faydaDob = String(faydaMeta.date_of_birth || '').trim();
- const faydaRawGender = String(faydaMeta.gender || dbGender || '').trim();
- const fanClean = String(faydaIdNum || faydaMeta.fan || '').replace(/\D/g, '');
- const maskedFaydaId = fanClean.length >= 4 ? `****${fanClean.slice(-4)}` : '';
- const isFaydaVerifiedMember = Boolean(
- faydaStatus === 'verified' || fanClean.length >= 8 || faydaOfficialName
- );
-
- // Prefer richer multi-word official Fayda name when current name is missing or single placeholder word
- const effectiveName = (faydaOfficialName && (!name || name.split(/\s+/).length < 2))
- ? faydaOfficialName
- : (name || faydaOfficialName);
-
+ const effectiveName = name;
  const normalizedPhone = isValidRealPhone(phone) ? (normalizeEthiopianPhone(phone) || phone) : '';
 
  if (!dbAge && traitsRaw) {
@@ -4282,35 +3579,31 @@ ${postPreview}
  : (normalizedPhone ? `Add via phone (${normalizedPhone}) on Telegram / ከላይ ባለው ስልክ ያግኙ` : 'Not provided / አልተገለጸም');
  const displayName = sanitized.fullName;
 
- const genderLabel = /^f/i.test(faydaRawGender)
+ const genderLabel = /^f/i.test(dbGender)
  ? 'Female / ሴት'
- : /^m/i.test(faydaRawGender)
+ : /^m/i.test(dbGender)
  ? 'Male / ወንድ'
- : (faydaRawGender && faydaRawGender !== 'Member' ? faydaRawGender : '');
- const ageDobText = [faydaDob ? `DOB ${faydaDob}` : '', dbAge ? `${dbAge} yrs` : ''].filter(Boolean).join(' · ');
+ : (dbGender && dbGender !== 'Member' ? dbGender : '');
+ const ageText = dbAge ? `${dbAge} yrs` : '';
 
- const faydaLines: string[] = [];
+ const detailLines: string[] = [];
  if (isConcierge) {
- faydaLines.push(`• <b>Status / ሁኔታ:</b> <b>✅ SpaceMatch Coordinator Verified / በአስተዳዳሪ የተረጋገጠ</b>`);
- } else if (isFaydaVerifiedMember) {
- faydaLines.push(`• <b>Fayda Status / የፋይዳ ሁኔታ:</b> <b>✅ Verified Resident / በፋይዳ የተረጋገጠ</b>`);
- if (maskedFaydaId) faydaLines.push(`• <b>Fayda ID / የፋይዳ ቁጥር:</b> <code>${escapeHtml(maskedFaydaId)}</code>`);
- if (faydaOfficialName) faydaLines.push(`• <b>Fayda Name / የፋይዳ ስም:</b> ${escapeHtml(faydaOfficialName)}`);
+ detailLines.push(`• <b>Status / ሁኔታ:</b> <b>✅ SpaceMatch Coordinator / የስፔስማች አስተዳዳሪ</b>`);
  }
- if (genderLabel) faydaLines.push(`• <b>Gender / ጾታ:</b> ${escapeHtml(genderLabel)}`);
- if (ageDobText) faydaLines.push(`• <b>Birth / Age (ዕድሜ):</b> ${escapeHtml(ageDobText)}`);
- if (dbJob) faydaLines.push(`• <b>Occupation / ሙያ:</b> ${escapeHtml(dbJob)}`);
- if (dbHouseRules) faydaLines.push(`• <b>House Rules / የቤት ህጎች:</b> ${escapeHtml(dbHouseRules)}`);
+ if (genderLabel) detailLines.push(`• <b>Gender / ጾታ:</b> ${escapeHtml(genderLabel)}`);
+ if (ageText) detailLines.push(`• <b>Age / ዕድሜ:</b> ${escapeHtml(ageText)}`);
+ if (dbJob) detailLines.push(`• <b>Occupation / ሙያ:</b> ${escapeHtml(dbJob)}`);
+ if (dbHouseRules) detailLines.push(`• <b>House Rules / የቤት ህጎች:</b> ${escapeHtml(dbHouseRules)}`);
 
- const faydaSection = faydaLines.length > 0
- ? `\n\n<b>FAYDA VERIFIED DATA / በፋይዳ የተረጋገጠ መረጃ</b>\n${faydaLines.join('\n')}`
+ const detailsSection = detailLines.length > 0
+ ? `\n\n<b>PROFILE DETAILS / የአባል መረጃ</b>\n${detailLines.join('\n')}`
  : '';
 
  const closingBlockquote = isConcierge && cleanHandle
  ? `<blockquote>Managed by SpaceMatch Concierge. Tap below to coordinate directly with our coordinator! / ይህ ማስታወቂያ በአስተዳዳሪ በኩል የሚስተናገድ ነው። ከታች ያለውን ቁልፍ በመጫን በቀጥታ ይገናኙ።</blockquote>`
  : `<blockquote>Good luck finding your home together! / መልካም የጋራ ኑሮ ይሁንላችሁ!</blockquote>`;
 
- const msg = `<b>YOU'RE MATCHED!</b>\n<b>እንኳን ደስ አላችሁ! ተዛምዳችኋል!</b>\n\n<blockquote>Membership confirmed! Your connection is complete.\nአባልነትዎ ተረጋግጧል። ግንኙነታችሁ ተጠናቋል!</blockquote>\n\n<b>MUTUAL CONTACT DETAILS / የግል መረጃ</b>\n\n• <b>Name / ስም:</b> <b>${escapeHtml(displayName)}</b>\n• <b>Phone / ስልክ:</b> <code>${escapeHtml(displayPhone)}</code>\n• <b>Telegram / ቴሌግራም:</b> ${tgHandle}${faydaSection}\n\n${closingBlockquote}`;
+ const msg = `<b>YOU'RE MATCHED!</b>\n<b>እንኳን ደስ አላችሁ! ተዛምዳችኋል!</b>\n\n<blockquote>Membership confirmed! Your connection is complete.\nአባልነትዎ ተረጋግጧል። ግንኙነታችሁ ተጠናቋል!</blockquote>\n\n<b>MUTUAL CONTACT DETAILS / የግል መረጃ</b>\n\n• <b>Name / ስም:</b> <b>${escapeHtml(displayName)}</b>\n• <b>Phone / ስልክ:</b> <code>${escapeHtml(displayPhone)}</code>\n• <b>Telegram / ቴሌግራም:</b> ${tgHandle}${detailsSection}\n\n${closingBlockquote}`;
 
  const buttonText = isConcierge
  ? ` Chat with Coordinator / ከአስተዳዳሪ ጋር አውራ (@${cleanHandle}) ↗`
@@ -4324,7 +3617,7 @@ ${postPreview}
  };
 
  const getDisclaimerText = (_isAmUser: boolean) =>
- `<b>Safety Notice / ማሳሰቢያ:</b>\n\n<blockquote>SpaceMatch verifies identity and facilitates verified roommate connections. Please exercise standard personal discretion when visiting shared spaces.\nየእኛ ስራ የተረጋገጡ የቤት ጓደኞችን ማገናኘት ነው። ቤቱን በአካል ሲጎበኙ አስፈላጊውን የግል ጥንቃቄ ያድርጉ።</blockquote>`;
+ `<b>Safety Notice / ማሳሰቢያ:</b>\n\n<blockquote>SpaceMatch connects roommates via Telegram and phone verification. Please exercise standard personal discretion when visiting shared spaces.\nየእኛ ስራ የቤት ጓደኞችን በስልክ እና በቴሌግራም ማገናኘት ነው። ቤቱን በአካል ሲጎበኙ አስፈላጊውን የግል ጥንቃቄ ያድርጉ።</blockquote>`;
 
  const targetContact = await resolveContactDossier(targetData, requesterIsAm);
  const requesterContact = await resolveContactDossier(requesterData, targetIsAm);
@@ -4405,11 +3698,6 @@ ${postPreview}
  messageIdToEdit?: number,
  fromCallbackUser?: any
  ) => {
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'post your roommate listing on our channel', messageIdToEdit);
- return;
- }
-
  const session = getSession(chatId);
  const draft = session.draft_data || {};
 
@@ -4487,7 +3775,6 @@ ${postPreview}
  house_rules: houseRulesStr,
  lifestyle_bio: traitsWithRules,
  unlock_fee: 100,
- fayda_status: 'verified',
  status: 'pending_approval',
  created_at: new Date().toISOString(),
  updated_at: new Date().toISOString(),
@@ -4557,7 +3844,6 @@ A user has requested to post their profile to the channel <code>${targetChannel}
 • <b>House Rules:</b> ${escapeHtml(houseRulesStr)}
 • <b>Description:</b> ${bioStr}
 • <b>Pass Status:</b> 3-Month Pass Active 
-• <b>Fayda Status:</b> Verified Resident 
 <blockquote>"${bioStr}"</blockquote>
 
 Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
@@ -4585,29 +3871,8 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  messageIdToEdit?: number,
  fromCallbackUser?: any
  ) => {
- const isVerified = await isUserFaydaVerified(chatId);
  const session = getSession(chatId);
  const draft = session.draft_data || {};
-
- if (!isVerified) {
- await saveSession({
- telegram_id: chatId,
- step: session.step || 'idle',
- draft_data: {
- ...draft,
- return_flow: 'submit_space',
- membership_purpose: 'post_channel',
- membership_metadata: { ...(metadata || {}), isSpace: true, category: 'space_available' },
- },
- updated_at: new Date().toISOString(),
- }, true);
- await sendFaydaGateCard(chatId, 'verify Fayda before submitting your space listing', messageIdToEdit, {
-   return_flow: 'submit_space',
-   membership_purpose: 'post_channel',
-   membership_metadata: { ...(metadata || {}), isSpace: true, category: 'space_available' },
- });
- return;
- }
 
  let cleanCode = (metadata?.cleanCode || draft.display_code || '').trim().replace(/^#/, '');
  // Never allocate a permanent SPMARWR# code until admin approves & channel broadcast succeeds.
@@ -4677,7 +3942,6 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  space_photos: photos,
  status: 'pending_approval',
  unlock_fee: 100,
- fayda_status: 'verified',
  created_at: new Date().toISOString(),
  updated_at: new Date().toISOString(),
  });
@@ -4754,7 +4018,7 @@ A user has submitted a space offering for channel <code>${targetChannel}</code>:
 • <b>Preferred Sex:</b> ${prefGender}
 • <b>Description:</b> ${desc}
 • <b>Pass Status:</b> 3-Month Pass Active 
-• <b>Resident:</b> Age ${userAge} ( Fayda Verified)
+• <b>Resident:</b> Age ${userAge}
 
 Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  `.trim();
@@ -4933,12 +4197,6 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  messageIdToEdit?: number,
  targetPostContext?: ListingPostContext
  ) => {
- // Defense-in-depth: Verify Fayda ID & 3-Month Pass before sending any connection request
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'connect with verified roommates', messageIdToEdit);
- return;
- }
-
  const mem = await getUserMembershipStatus(chatId);
  if (!mem.isActive) {
  await sendMembershipPaywallCard(
@@ -5349,7 +4607,7 @@ A verified roommate saw your listing and wants to connect!
 • <b>Profile / መገለጫ:</b> ${requesterProfile.gender || 'Member'} / ${requesterProfile.gender === 'Female' ? 'ሴት' : requesterProfile.gender === 'Male' ? 'ወንድ' : requesterProfile.gender || 'አባል'} (${reqAge} yrs / ዓመት)
 • <b>Budget / በጀት:</b> <code>${requesterBudgetStr}</code>
 • <b>Target Areas / አካባቢዎች:</b> <code>${escapeHtml(requesterLocations)}</code>${reqHouseRulesLine}
-• <b>Status / ሁኔታ:</b> <b>Fayda Verified / ፋይዳ የተረጋገጠ</b>
+• <b>Status / ሁኔታ:</b> <b>Active Member / ንቁ አባል</b>
 ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blockquote>\n` : ''}
 <blockquote>Personal contact details are protected until you accept. / ስልክና አድራሻዎ ጥያቄውን እስኪቀበሉ ድረስ በሚስጥር የተጠበቀ ነው።</blockquote>
  `.trim();
@@ -5594,7 +4852,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Helper: Platform Help & User Guide
  const sendHelpGuide = async (chatId: number, messageIdToEdit?: number) => {
-    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects verified roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የተረጋገጡ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse verified roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Fayda / ፋይዳ:</b> Fast QR verification keeps the community safe.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /cancel — Reset / ሰርዝ`.trim();
+    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Phone / ስልክ:</b> One-tap phone verification keeps matches genuine.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /cancel — Reset / ሰርዝ`.trim();
 
  const keyboard = [
  [{ text: 'Find a Roommate / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
@@ -5998,15 +5256,10 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Helper: Seeker Step 1 (Sub-Cities Grid Keyboard - In-Place Editing)
  const sendSeekerSubcityStep = async (
-    chatId: number,
-    currentDraft: Record<string, any> = {},
-    messageIdToEdit?: number
-  ) => {
-    // Universal Gate: Fayda Verification required before posting seeker profile
-    if (!(await isUserFaydaVerified(chatId))) {
-      await sendFaydaGateCard(chatId, 'post a Roommate Seeker Profile', messageIdToEdit);
-      return;
-    }
+   chatId: number,
+   currentDraft: Record<string, any> = {},
+   messageIdToEdit?: number
+ ) => {
 
     const lang = getLanguage(currentDraft, chatId);
     const selectedList: string[] = currentDraft.preferred_subcity || [];
@@ -6243,12 +5496,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  };
 
  // Helper: Seeker Review & Final Submit
- const sendSeekerFaydaStep = async (chatId: number, currentDraft: Record<string, any> = {}, messageIdToEdit?: number) => {
-    const isVerified = await isUserFaydaVerified(chatId);
-    if (!isVerified) {
-      await sendDynamicCardStep9FaydaFan(chatId, currentDraft, messageIdToEdit);
-      return;
-    }
+ const sendSeekerReviewStep = async (chatId: number, currentDraft: Record<string, any> = {}, messageIdToEdit?: number) => {
 
     const lang = getLanguage(currentDraft, chatId);
     const isAm = lang === 'am';
@@ -6294,7 +5542,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
     await saveSession({
       telegram_id: chatId,
-      step: 'awaiting_seeker_fayda_review',
+      step: 'awaiting_seeker_review',
       draft_data: { ...currentDraft, lang },
       updated_at: new Date().toISOString(),
     });
@@ -6421,7 +5669,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  budget_min: p.budget_min || 0,
  budget_max: p.budget_max || 10000,
  lifestyle_bio: meta.cleanBio || 'Looking for compatible roommate in Addis Ababa.',
- fayda_status: p.kyc_status === 'verified' ? 'verified' : 'unverified',
  unlock_fee: 100,
  source: 'Profiles',
  });
@@ -6447,7 +5694,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  budget_min: p.budget_min || 0,
  budget_max: p.budget_max || 10000,
  lifestyle_bio: meta.cleanBio || 'Looking for compatible roommate in Addis Ababa.',
- fayda_status: p.users?.fayda_status || 'verified',
  unlock_fee: p.unlock_fee || 100,
  source: 'DB',
  });
@@ -6474,7 +5720,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  budget_min: d.budget_min || 0,
  budget_max: d.budget_max || 10000,
  lifestyle_bio: meta.cleanBio || 'Seeking a compatible roommate in Addis Ababa.',
- fayda_status: d.fayda_status || 'verified',
  unlock_fee: d.unlock_fee || 100,
  source: 'Draft',
  });
@@ -6614,9 +5859,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  const subcitiesStr = Array.isArray(match.preferred_subcity)
  ? match.preferred_subcity.join(', ')
  : 'Addis Ababa / አዲስ አበባ';
- const badge = match.fayda_status === 'verified'
- ? 'Verified / የተረጋገጠ'
- : 'Pending Review / በግምገማ ላይ';
+ const badge = 'Active / ንቁ';
  const ageDisplay = match.age ? `, Age ${match.age}` : '';
  const rawBioStr = match.lifestyle_bio || 'Seeking a compatible roommate in Addis Ababa. / በአዲስ አበባ ውስጥ ተስማሚ የቤት ጓደኛ እፈልጋለሁ።';
  const cleanMatchBio = extractUserDescription(rawBioStr) || rawBioStr;
@@ -6683,15 +5926,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  targetType: 'roommate_profile' | 'space_listing',
  messageIdToEdit?: number
  ) => {
- // Universal Gate 1: Fayda Verification required before connecting or unlocking contact info
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'unlock verified contact information', messageIdToEdit, {
-   return_flow: 'unlock_contact',
-   return_meta: { targetId, targetType },
- });
- return;
- }
-
  const cleanCodeLookup = targetId.replace(/^#/, '').trim();
  const isUuidTarget = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCodeLookup);
  let targetPreferredGender = '';
@@ -6976,12 +6210,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Helper: Homeowner Space Prompts
  const sendPropertyTypePrompt = async (chatId: number, messageIdToEdit?: number) => {
- // Universal Gate: Fayda Verification required before listing spaces for rent
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'list a property or space for rent', messageIdToEdit);
- return;
- }
-
  await saveSession({
  telegram_id: chatId,
  step: 'awaiting_property_type',
@@ -7674,7 +6902,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  channel_message_id: channelMsgId,
  status: 'approved',
  unlock_fee: 100,
- fayda_status: 'verified',
  created_at: new Date().toISOString(),
  updated_at: new Date().toISOString(),
  });
@@ -7755,10 +6982,6 @@ ${res.message}
  }
 
  if (callbackData === 'post_branch_seeker') {
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'post your roommate seeker profile', msgId, { return_flow: 'post_seeker' });
- return NextResponse.json({ ok: true });
- }
  const session = getSession(chatId);
  await sendDynamicCardStep1Age(chatId, buildCleanFlowDraft(chatId, session.draft_data, { mode: 'post_to_channel', listing_category: 'seeker', is_new_post: true, card_msg_id: msgId }), msgId);
  return NextResponse.json({ ok: true });
@@ -7943,15 +7166,6 @@ ${res.message}
  age: draft.age || 24,
  };
 
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'verify Fayda before submitting your space listing', msgId, {
-   return_flow: 'submit_space',
-   membership_purpose: 'post_channel',
-   membership_metadata: { ...meta, category: 'space_available', isSpace: true },
- });
- return NextResponse.json({ ok: true });
- }
-
  const userLang = getUserLanguage(chatId);
  const isAm = userLang === 'am';
 
@@ -8054,13 +7268,12 @@ ${res.message}
  const session = getSession(chatId);
  const existingDraft = session?.draft_data || {};
 
- // Universal Eligibility & Fayda Gate BEFORE charging 100 ETB Pass (Decision #1)
- const [isVerified, { data: myProfile }, { data: targetRow }] = await Promise.all([
- isUserFaydaVerified(chatId),
- supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle(),
- /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetProfileId)
-   ? supabaseAdmin.from('profiles').select('*').eq('id', targetProfileId).maybeSingle()
-   : supabaseAdmin.from('profiles').select('*').ilike('display_code', targetProfileId.replace(/^#/, '')).maybeSingle(),
+ // Universal Eligibility Gate BEFORE charging 100 ETB Pass
+ const [{ data: myProfile }, { data: targetRow }] = await Promise.all([
+   supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle(),
+   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetProfileId)
+     ? supabaseAdmin.from('profiles').select('*').eq('id', targetProfileId).maybeSingle()
+     : supabaseAdmin.from('profiles').select('*').ilike('display_code', targetProfileId.replace(/^#/, '')).maybeSingle(),
  ]);
 
  let resolvedTarget = targetRow;
@@ -8111,14 +7324,6 @@ ${res.message}
    return NextResponse.json({ ok: true });
  }
 
- if (!isVerified) {
- await sendFaydaGateCard(chatId, 'verify your National ID before connecting with roommates', msgId, {
-   return_flow: 'search_unlock_contact',
-   return_meta: { targetProfileId },
- });
- return NextResponse.json({ ok: true });
- }
-
  const effectiveGender = myProfile?.gender || existingDraft.my_gender || existingDraft.gender;
  if (resolvedTarget && effectiveGender && effectiveGender !== 'Member') {
    const gCheck = checkGenderPreferenceMatch(resolvedTarget.preferred_gender, resolvedTarget.roommate_traits, effectiveGender);
@@ -8136,7 +7341,7 @@ ${res.message}
    }
  }
 
- // Mandatory 100 ETB Pass Gate (Invariant 8 - checked AFTER eligibility & Fayda)
+ // Mandatory 100 ETB Pass Gate
  const memCheck = await getUserMembershipStatus(chatId);
  if (!memCheck.isActive) {
  await sendMembershipPaywallCard(
@@ -8184,8 +7389,8 @@ ${res.message}
  (myProfile?.age || existingDraft.age)
  );
 
- if (isVerified && hasCompleteProfile && myProfile) {
- // 2. Verified user with saved DB profile -> send anonymous connection request directly without re-prompting
+ if (hasCompleteProfile && myProfile) {
+ // User with saved DB profile -> send anonymous connection request directly without re-prompting
  const syntheticCallback = `confirm_match:${targetProfileId}`;
  callbackData = syntheticCallback;
  } else {
@@ -8403,15 +7608,10 @@ ${res.message}
  }
 
  if (callbackData === 'dyn_pref_to_next') {
- const session = getSession(chatId);
- const updatedDraft = { ...session.draft_data, preferences_seen: true };
- const isVerified = await isUserFaydaVerified(chatId);
- if (isVerified) {
- await completeSeekerOnboarding(chatId, updatedDraft, msgId, callback.from);
- } else {
- await sendDynamicCardStep9FaydaFan(chatId, updatedDraft, msgId);
- }
- return NextResponse.json({ ok: true });
+   const session = getSession(chatId);
+   const updatedDraft = { ...session.draft_data, preferences_seen: true };
+   await completeSeekerOnboarding(chatId, updatedDraft, msgId, callback.from);
+   return NextResponse.json({ ok: true });
  }
 
  if (callbackData === 'dyn_back_to_interstitial') {
@@ -8646,15 +7846,6 @@ ${res.message}
  userAge,
  bioStr,
  };
-
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'verify Fayda before submitting your listing to the channel', msgId, {
-   return_flow: 'submit_seeker',
-   membership_purpose: 'post_channel',
-   membership_metadata: meta,
- });
- return NextResponse.json({ ok: true });
- }
 
  const userLang = getUserLanguage(chatId);
  const isAm = userLang === 'am';
@@ -8916,28 +8107,11 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  const preSess = getSession(chatId);
  const preSessDraft = preSess.draft_data || {};
 
- // Universal Gate: Fayda Verification required & fetch requester profile in parallel
- const [isVerified, { data: requesterProfile }] = await Promise.all([
- isUserFaydaVerified(chatId),
- supabaseAdmin
- .from('profiles')
- .select('*')
- .eq('telegram_id', chatId)
- .maybeSingle(),
- ]);
-
- if (!isVerified) {
- await sendFaydaGateCard(chatId, 'send mutual match requests', msgId, {
-   return_flow: 'confirm_match',
-   return_meta: {
-     targetProfileId,
-     targetDisplayCode: preSessDraft.target_code || null,
-     targetChannelMessageId: preSessDraft.target_channel_message_id ?? null,
-     targetPostAt: preSessDraft.target_post_at || null,
-   },
- });
- return NextResponse.json({ ok: true });
- }
+ const { data: requesterProfile } = await supabaseAdmin
+   .from('profiles')
+   .select('*')
+   .eq('telegram_id', chatId)
+   .maybeSingle();
 
  if (!requesterProfile) {
  await sendDynamicCardStep1Age(chatId, { target_id: targetProfileId }, msgId);
@@ -9216,27 +8390,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  const matchId = callbackData.split(':')[1];
  const acceptLang = getUserLanguage(chatId);
 
- // Ensure target user is Fayda verified before accepting
- if (!(await isUserFaydaVerified(chatId))) {
- await saveSession({
- telegram_id: chatId,
- step: `awaiting_target_fayda_fan:${matchId}`,
- draft_data: { match_id: matchId, target_match_id: matchId, card_msg_id: msgId, lang: acceptLang },
- updated_at: new Date().toISOString(),
- });
-
- const gateText = `<b>Fayda ID Verification Required / የፋይዳ መታወቂያ ማረጋገጫ ያስፈልጋል</b>
-
-<blockquote>Before accepting this roommate connection, both parties must be Fayda verified. Upload a clear photo of the back of your Fayda ID card showing the QR code.\n\nይህንን የክፍል ጓደኝነት ለመቀበል ሁለቱም ወገኖች በፋይዳ መረጋገጥ አለባቸው። እባክዎ የQR ኮዱ የሚታይበትን የመታወቂያዎን ጀርባ ፎቶ ይላኩ።</blockquote>`.trim();
-
- const inlineKeyboard = [
- [{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }],
- ];
-
- await sendOrEditCard(chatId, gateText, inlineKeyboard, msgId);
- return NextResponse.json({ ok: true });
- }
-
  const { data: match } = await supabaseAdmin
  .from('matches')
  .select('*, requester:requester_id(telegram_id, gender, budget_min, budget_max, locations, display_code), target:target_id(telegram_id, display_code)')
@@ -9428,52 +8581,10 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  return NextResponse.json({ ok: true });
  }
 
- if (callbackData === 'why_fayda_id') {
- const session = getSession(chatId);
- const originReturn = session?.step === 'dyn_card_fayda_fan'
-   ? 'dyn_card_fayda_fan'
-   : session?.step === 'awaiting_standalone_fayda_fan'
-   ? 'standalone_gate'
-   : 'verify_fayda';
- await saveSession({
-   telegram_id: chatId,
-   step: session?.step || 'idle',
-   draft_data: { ...(session?.draft_data || {}), why_fayda_return: originReturn, card_msg_id: msgId },
-   updated_at: new Date().toISOString(),
- }, true);
- const text = `<b>Why Fayda ID? / ለምን ፋይዳ መታወቂያ አስፈለገ?</b>
-<blockquote>1. <b>Zero Fake Profiles & Delalas / ከአጭበርባሪ ደላላ ነፃ:</b>
-Every resident is cryptographically authenticated via National ID (RS256).
-
-2. <b>Zero Image Storage / ፎቶዎች አይቀመጡም:</b>
-Your ID photo is verified in volatile RAM and instantly deleted. No ID cards are ever stored.
-
-3. <b>Double-Blind Contact Shield / ሙሉ ሚስጥራዊነት:</b>
-Your phone and Telegram handle remain 100% hidden until both parties accept a connection request.</blockquote>
- `.trim();
-
- await sendOrEditCard(
- chatId,
- text,
- [[{ text: 'Back / ተመለስ', callback_data: 'why_fayda_back' }], [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
- msgId
- );
- return NextResponse.json({ ok: true });
- }
-
- if (callbackData === 'why_fayda_back') {
- const session = getSession(chatId);
- const ret = session?.draft_data?.why_fayda_return;
- if (ret === 'dyn_card_fayda_fan') {
-   await sendDynamicCardStep9FaydaFan(chatId, session.draft_data, msgId);
- } else if (ret === 'standalone_gate') {
-   await sendFaydaGateCard(chatId, session.draft_data?.target_action || 'verify your National ID', msgId);
- } else if (await isUserFaydaVerified(chatId)) {
-   await sendVerifiedFaydaDossierCard(chatId, getLanguage(session?.draft_data, chatId), msgId);
- } else {
-   await sendFaydaGateCard(chatId, 'verify your National ID', msgId);
- }
- return NextResponse.json({ ok: true });
+ if (callbackData === 'why_fayda_id' || callbackData === 'why_fayda_back') {
+   await clearSession(chatId);
+   await sendPrimaryWelcomeMenu(chatId, msgId, callback.from);
+   return NextResponse.json({ ok: true });
  }
 
  // MATCHMAKER WIZARD CALLBACK HANDLERS (In-Place Single Card Flow)
@@ -9977,11 +9088,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  }
 
  if (callbackData === 'seeker_final_submit') {
- if (!(await isUserFaydaVerified(chatId))) {
- await sendFaydaGateCard(chatId, 'verify Fayda before submitting your profile', msgId);
- return NextResponse.json({ ok: true });
- }
- const mem = await getUserMembershipStatus(chatId);
+   const mem = await getUserMembershipStatus(chatId);
  const session = getSession(chatId);
  const draftData = session.draft_data || {};
  if (!mem.isActive) {
@@ -10104,18 +9211,11 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  return NextResponse.json({ ok: true });
  }
 
- // Fayda ID Verification (including legacy dyn_upload_fayda button alias)
+ // Retired legacy Fayda verification callbacks -> redirect cleanly to main menu
  if (callbackData === 'verify_fayda' || callbackData === 'dyn_upload_fayda') {
- const isVerified = await isUserFaydaVerified(chatId);
- if (isVerified) {
- const session = getSession(chatId);
- const lang = getLanguage(session.draft_data, chatId);
- await sendVerifiedFaydaDossierCard(chatId, lang, msgId);
- return NextResponse.json({ ok: true });
- }
-
- await sendFaydaGateCard(chatId, 'access all SpaceMatch verified features', msgId);
- return NextResponse.json({ ok: true });
+   await clearSession(chatId);
+   await sendPrimaryWelcomeMenu(chatId, msgId, callback.from);
+   return NextResponse.json({ ok: true });
  }
 
  // Platform Guide
@@ -10304,7 +9404,7 @@ Your phone and Telegram handle remain 100% hidden until both parties accept a co
  const adminWebToken = signAdminToken(chatId, 3600);
  const adminKeyboard = [
  [{ text: 'Web Admin / ድረ-ገጽ አድሚን >', url: `${appUrl}/admin?auth_token=${encodeURIComponent(adminWebToken)}` }],
- [{ text: 'Search User (Fayda) >', callback_data: 'admin_search_user_prompt' }],
+ [{ text: 'Search User >', callback_data: 'admin_search_user_prompt' }],
  [{ text: 'Search Post by Code >', callback_data: 'admin_search_code_prompt' }],
  [{ text: `Pending Approvals (${pendingCount})`, callback_data: 'admin_list_pending' }],
  [{ text: 'Post to Channel as Admin >', callback_data: 'admin_post_start' }],
@@ -10484,16 +9584,15 @@ Please send the identification code or number of the listing you want to inspect
  updated_at: new Date().toISOString(),
  });
 
- const promptText = `<b>SpaceMatch Admin · Search Resident & Fayda Record</b>
+ const promptText = `<b>SpaceMatch Admin · Search Resident Record</b>
 
-Please send the resident's <b>Full Name</b>, <b>First Name</b>, <b>@username</b>, or <b>16-digit Fayda FAN number</b>:
-<b>Examples:</b>
-• <code>Tsehay</code> or <code>Biruk</code>
-• <code>@birukadiyee</code>
-• <code>4783419389048718</code>
-• Or send their numeric Telegram ID.
+ Please send the resident's <b>Full Name</b>, <b>First Name</b>, <b>@username</b>, <b>Phone Number</b>, or numeric <b>Telegram ID</b>:
+ <b>Examples:</b>
+ • <code>Tsehay</code> or <code>Biruk</code>
+ • <code>@birukadiyee</code>
+ • <code>+251912345678</code>
 
- The bot will retrieve all official demographic and cryptographic Fayda data registered to this person.
+ The bot will retrieve their profile, contact info, and active listings.
  `.trim();
 
  const buttons = [
@@ -10505,7 +9604,7 @@ Please send the resident's <b>Full Name</b>, <b>First Name</b>, <b>@username</b>
  return NextResponse.json({ ok: true });
  }
 
- // Admin: View User Fayda Dossier Callback
+ // Admin: View User Dossier Callback
  if (callbackData?.startsWith('admin_user_dossier:')) {
  const adminIds = await getAdminIds();
  if (!adminIds.includes(chatId)) {
@@ -11180,25 +10279,11 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  }
  }
 
- // Check if requesting user is already Fayda verified and has a completed profile in parallel
- const [isVerified, profileRes] = await Promise.all([
- isUserFaydaVerified(chatId),
- supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle(),
- ]);
- const myProfile = profileRes.data;
-
- if (!isVerified) {
- await sendFaydaGateCard(chatId, 'verify your National ID before connecting with this roommate', undefined, {
-   return_flow: 'req_connect',
-   return_meta: {
-     targetId: targetProfile.id,
-     targetCode: targetProfile.display_code || lookupCode,
-     targetLocations,
-     targetBudgetStr,
-   },
- });
- return NextResponse.json({ ok: true });
- }
+ const { data: myProfile } = await supabaseAdmin
+   .from('profiles')
+   .select('*')
+   .eq('telegram_id', chatId)
+   .maybeSingle();
 
  if (!myProfile) {
  // Verified new user without a profile: automatically lock target and launch dynamic card onboarding
@@ -11214,18 +10299,17 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
 
  const reqCallerPhone = normalizeEthiopianPhone(myProfile.phone_number) || (await getSavedUserPhone(chatId));
  const hasCompleteSeekerProfile = Boolean(
- isVerified &&
- reqCallerPhone &&
- myProfile.gender &&
- myProfile.gender !== 'Member' &&
- myProfile.budget_max !== null &&
- myProfile.budget_max !== undefined &&
- ['completed', 'pending_approval'].includes(String(myProfile.onboarding_step || ''))
+   reqCallerPhone &&
+   myProfile.gender &&
+   myProfile.gender !== 'Member' &&
+   myProfile.budget_max !== null &&
+   myProfile.budget_max !== undefined &&
+   ['completed', 'pending_approval'].includes(String(myProfile.onboarding_step || ''))
  );
 
  if (!hasCompleteSeekerProfile) {
- // User already has a profile in profiles, but lacks Fayda verification or complete onboarding fields:
- // Preserve their existing fields and route only to missing steps or Fayda verification
+   // User already has a profile in profiles, but lacks complete onboarding fields:
+   // Preserve their existing fields and route only to missing steps
  const seededDraft = {
  ...myProfile,
  target_id: targetProfile.id,
@@ -11407,13 +10491,9 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  }
 
  if (text === '/start verify_fayda' || text === '/start fayda') {
- const isVerified = await isUserFaydaVerified(chatId);
- if (isVerified) {
- await sendVerifiedFaydaDossierCard(chatId, getUserLanguage(chatId));
- } else {
- await sendFaydaGateCard(chatId, 'verify your National ID to unlock all SpaceMatch features');
- }
- return NextResponse.json({ ok: true });
+   await clearSession(chatId);
+   await sendPrimaryWelcomeMenu(chatId, undefined, message.from);
+   return NextResponse.json({ ok: true });
  }
 
  if (text === '/start my_orders') {
@@ -11538,26 +10618,26 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  return NextResponse.json({ ok: true });
  }
 
- const isBareVerifyOrFayda =
- text === '/verify' ||
- text === '/fayda' ||
- text === '/verify_fayda' ||
- text.startsWith('/verify@') ||
- text.startsWith('/fayda@') ||
- text.startsWith('/verify_fayda@');
+ const isBareFaydaCommand =
+   text === '/fayda' ||
+   text === '/verify_fayda' ||
+   text.startsWith('/fayda@') ||
+   text.startsWith('/verify_fayda@');
 
- if (isBareVerifyOrFayda) {
- const isVerified = await isUserFaydaVerified(chatId);
- if (isVerified) {
- const session = getSession(chatId);
- const lang = getLanguage(session.draft_data, chatId);
- await sendVerifiedFaydaDossierCard(chatId, lang);
- return NextResponse.json({ ok: true });
+ if (isBareFaydaCommand) {
+   await clearSession(chatId);
+   await sendPrimaryWelcomeMenu(chatId, undefined, message.from);
+   return NextResponse.json({ ok: true });
  }
 
- await clearSession(chatId);
- await sendFaydaGateCard(chatId, 'access all SpaceMatch verified features');
- return NextResponse.json({ ok: true });
+ if (text === '/verify' || text.startsWith('/verify@')) {
+   await sendTelegram('sendMessage', {
+     chat_id: chatId,
+     text: `<b>Verify 3-Month Pass Payment / የክፍያ ማረጋገጫ</b>\n\n<blockquote>Send your Telebirr or bank transfer reference with <code>/verify REFERENCE</code>, or send a clear screenshot of your payment receipt.</blockquote>`,
+     parse_mode: 'HTML',
+     reply_markup: { inline_keyboard: [[{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]] },
+   });
+   return NextResponse.json({ ok: true });
  }
 
  // ── NEW: /verify <bank> <reference> — 3-Month Unified Membership Pass ──
@@ -11780,24 +10860,6 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  const purpose = session.draft_data?.membership_purpose;
  const metadata = session.draft_data?.membership_metadata || {};
 
- const isFaydaVerified = await isUserFaydaVerified(chatId);
- if (!isFaydaVerified) {
- await saveSession({
- telegram_id: chatId,
- step: 'awaiting_standalone_fayda_fan',
- draft_data: {
- ...session.draft_data,
- membership_purpose: purpose,
- membership_metadata: metadata,
- },
- updated_at: new Date().toISOString(),
- });
- const nextStepNotice = `🛡️ <b>Next Step: Quick Identity Verification / ቀጣይ ደረጃ፡ የፋይዳ ማንነት ማረጋገጫ</b>\n\n<blockquote>Your 3-Month Membership Pass is active! To protect our community and ensure all roommate profiles are genuine and broker-free, please complete a 10-second identity verification with your Ethiopian National Fayda ID card.\n\nክፍያዎ ተረጋግጧል! ማህበረሰባችንን ከአጭበርባሪዎች እና ካልተፈቀዱ ደላሎች ለመጠበቅ፣ በፋይዳ ብሔራዊ መታወቂያ ካርድዎ ፈጣን የማንነት ማረጋገጫ ያድርጉ።</blockquote>`;
- await tgSend(chatId, nextStepNotice);
- await sendFaydaGateCard(chatId, 'complete your profile and unlock all verified features');
- return NextResponse.json({ ok: true });
- }
-
  if (purpose === 'post_channel') {
  if (metadata.category === 'space_available' || metadata.isSpace) {
  await submitSpaceListingToAdmin(chatId, metadata);
@@ -11861,12 +10923,12 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  const adminWebToken = signAdminToken(chatId, 3600);
  await sendTelegram('sendMessage', {
  chat_id: chatId,
- text: `<b>SpaceMatch Admin Controls / የአድሚን ፓነል</b>\n\nSelect an action below or use admin commands:\n• <code>/user &lt;name&gt;</code> - Search resident & Fayda dossier\n• <code>/find &lt;code&gt;</code> - Search post by code (#SPMARBR...)\n• <code>/post</code> - Launch channel posting wizard\n• <code>/close &lt;code&gt;</code> - Close matched listing\n• <code>/admins</code> - View and manage administrator team`,
+ text: `<b>SpaceMatch Admin Controls / የአድሚን ፓነል</b>\n\nSelect an action below or use admin commands:\n• <code>/user &lt;name&gt;</code> - Search resident dossier\n• <code>/find &lt;code&gt;</code> - Search post by code (#SPMARBR...)\n• <code>/post</code> - Launch channel posting wizard\n• <code>/close &lt;code&gt;</code> - Close matched listing\n• <code>/admins</code> - View and manage administrator team`,
  parse_mode: 'HTML',
  reply_markup: {
  inline_keyboard: [
  [{ text: 'Web Admin / ድረ-ገጽ አድሚን >', url: `${appUrl}/admin?auth_token=${encodeURIComponent(adminWebToken)}` }],
- [{ text: 'Search User (Fayda) >', callback_data: 'admin_search_user_prompt' }],
+ [{ text: 'Search User >', callback_data: 'admin_search_user_prompt' }],
  [{ text: 'Search Post by Code >', callback_data: 'admin_search_code_prompt' }],
  [{ text: `Pending Approvals (${pendingCount})`, callback_data: 'admin_list_pending' }],
  [{ text: 'Post to Channel as Admin >', callback_data: 'admin_post_start' }],
@@ -11937,35 +10999,33 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  return NextResponse.json({ ok: true });
  }
 
- // ── Admin: Search User by Name command (/user, /search_user, /fayda_search, /fayda_user) ────────
+ // ── Admin: Search User by Name command (/user, /search_user, /resident) ────────
  if (
- text === '/user' || text.startsWith('/user ') ||
- text === '/search_user' || text.startsWith('/search_user ') ||
- text === '/fayda_search' || text.startsWith('/fayda_search ') ||
- text === '/fayda_user' || text.startsWith('/fayda_user ') ||
- text === '/resident' || text.startsWith('/resident ')
+   text === '/user' || text.startsWith('/user ') ||
+   text === '/search_user' || text.startsWith('/search_user ') ||
+   text === '/resident' || text.startsWith('/resident ')
  ) {
- const adminIds = await getAdminIds();
- if (!adminIds.includes(chatId)) {
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: `<b>Access Denied.</b> User search is restricted to SpaceMatch administrators.`,
- parse_mode: 'HTML',
- });
- return NextResponse.json({ ok: true });
- }
+   const adminIds = await getAdminIds();
+   if (!adminIds.includes(chatId)) {
+     await sendTelegram('sendMessage', {
+       chat_id: chatId,
+       text: `<b>Access Denied.</b> User search is restricted to SpaceMatch administrators.`,
+       parse_mode: 'HTML',
+     });
+     return NextResponse.json({ ok: true });
+   }
 
- const query = text.replace(/^\/(user|search_user|fayda_search|fayda_user|resident)/i, '').trim();
- if (!query) {
- await saveSession({
- telegram_id: chatId,
- step: 'admin_search_user_input',
- draft_data: {},
- updated_at: new Date().toISOString(),
- });
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: `<b>Search Resident & Fayda Record</b>\n\nPlease enter the resident's full name, first name, @username, or 16-digit Fayda FAN number:`,
+   const query = text.replace(/^\/(user|search_user|resident)/i, '').trim();
+   if (!query) {
+     await saveSession({
+       telegram_id: chatId,
+       step: 'admin_search_user_input',
+       draft_data: {},
+       updated_at: new Date().toISOString(),
+     });
+     await sendTelegram('sendMessage', {
+       chat_id: chatId,
+       text: `<b>Search Resident Record</b>\n\nPlease enter the resident's full name, first name, @username, phone number, or Telegram ID:`,
  parse_mode: 'HTML',
  reply_markup: {
  inline_keyboard: [
@@ -12548,19 +11608,12 @@ All administrators of this channel can now use bot admin features, and approved 
  }
 
  if (text === ' Verify Fayda ID') {
- await clearSession(chatId);
- const isVerified = await isUserFaydaVerified(chatId);
- if (isVerified) {
- const session = getSession(chatId);
- const lang = getLanguage(session.draft_data, chatId);
- await sendVerifiedFaydaDossierCard(chatId, lang);
- return NextResponse.json({ ok: true });
- }
- await sendFaydaGateCard(chatId, 'access all SpaceMatch verified features');
- return NextResponse.json({ ok: true });
+   await clearSession(chatId);
+   await sendPrimaryWelcomeMenu(chatId, undefined, update.message?.from);
+   return NextResponse.json({ ok: true });
  }
 
- // ── Universal Photo / Image Handler (Fayda QR Code Verification & Payment Receipts) ───
+ // ── Universal Photo / Image Handler (Payment Receipts) ───────────────────────────────
  let uploadedReceiptSha256: string | undefined;
  let uploadedReceiptBuffer: Buffer | undefined;
  let currentPhotoBankHint: 'cbe' | 'boa' | 'dashen' | 'telebirr' | undefined;
@@ -12657,75 +11710,19 @@ All administrators of this channel can now use bot admin features, and approved 
  }
  }
  } else {
- const lang = getLanguage(session.draft_data, chatId);
- const activeMsgId = session.draft_data?.card_msg_id;
- const isFaydaStep = Boolean(
-   session.step === 'awaiting_seeker_fayda_upload' ||
-   session.step === 'awaiting_standalone_fayda_fan' ||
-   session.step === 'dyn_card_fayda_fan' ||
-   session.step?.startsWith('awaiting_target_fayda_fan:')
- );
- const isIdleOrSafeStep = Boolean(!session.step || session.step === 'idle' || session.step === 'returning_user_review' || isOnboardingSession(session.step));
+   const isIdleOrSafeStep = Boolean(!session.step || session.step === 'idle' || session.step === 'returning_user_review' || isOnboardingSession(session.step));
 
- if (!isFaydaStep && !isIdleOrSafeStep) {
-   await sendTelegram('sendMessage', {
-     chat_id: chatId,
-     text: `<b>Please use the current step options / እባክዎ የአሁኑን ጥያቄ ይመልሱ</b>\n\n<blockquote>You are currently filling out a form. Finish or tap Cancel / Main Menu first before uploading a Fayda ID or receipt photo.\n\nበአሁኑ ሰዓት መረጃ እየሞሉ ነው፤ ፎቶ ከመላክዎ በፊት እባክዎ አሁን ያለውን ደረጃ ይጨርሱ ወይም ሰርዝን ይጫኑ።</blockquote>`,
-     parse_mode: 'HTML',
-     reply_markup: { inline_keyboard: [[{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }]] },
-   });
-   return NextResponse.json({ ok: true });
- }
+   if (!isIdleOrSafeStep) {
+     await sendTelegram('sendMessage', {
+       chat_id: chatId,
+       text: `<b>Please use the current step options / እባክዎ የአሁኑን ጥያቄ ይመልሱ</b>\n\n<blockquote>You are currently filling out a form. Finish or tap Cancel / Main Menu first before sending a payment receipt photo.\n\nበአሁኑ ሰዓት መረጃ እየሞሉ ነው፤ ፎቶ ከመላክዎ በፊት እባክዎ አሁን ያለውን ደረጃ ይጨርሱ ወይም ሰርዝን ይጫኑ።</blockquote>`,
+       parse_mode: 'HTML',
+       reply_markup: { inline_keyboard: [[{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }]] },
+     });
+     return NextResponse.json({ ok: true });
+   }
 
- const photoResult = await verifyFaydaMediaFromTelegram(message, chatId);
-
- // Privacy hygiene: delete uploaded ID photo from Telegram chat history immediately after RAM processing
- if (isFaydaStep) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: message.message_id }).catch(() => {});
- }
-
- if (photoResult.success) {
- if (message.message_id) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: message.message_id }).catch(() => {});
- }
- await finalizeFaydaVerification(
- chatId,
- photoResult,
- session.step || 'universal_photo',
- session.draft_data,
- activeMsgId,
- {},
- update.message?.from
- );
- return NextResponse.json({ ok: true });
- }
-
- // Photo did not contain a valid Fayda QR code
- if (session.step === 'awaiting_seeker_fayda_upload' || session.step === 'dyn_card_fayda_fan') {
- await sendDynamicCardStep9FaydaFan(
- chatId,
- session.draft_data,
- activeMsgId,
- photoResult.message
- );
- return NextResponse.json({ ok: true });
- }
-
- if (
- session.step === 'awaiting_standalone_fayda_fan' ||
- session.step?.startsWith('awaiting_target_fayda_fan:') ||
- isOnboardingSession(session.step)
- ) {
- await sendOrEditCard(
-   chatId,
-   photoResult.message,
-   [[{ text: 'Why Fayda? / ለምን ፋይዳ?', callback_data: 'why_fayda_id' }], [{ text: 'Back to Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]],
-   activeMsgId
- );
- return NextResponse.json({ ok: true });
- }
-
- // In idle/safe state, check if the photo is a payment receipt
+   // In idle/safe state, check if the photo is a payment receipt
  if (!('error' in uploadedMedia)) {
  try {
  const buffer = await downloadTelegramFile(uploadedMedia.fileId);
@@ -12780,19 +11777,17 @@ All administrators of this channel can now use bot admin features, and approved 
  }
 
  if (!text) {
- // If not a receipt, guide the user clearly regarding Fayda verification:
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: `<b>Photo Received / ፎቶ ደርሶናል</b>\n\n<blockquote>No authentic Fayda National ID QR code or payment receipt was detected in this photo. Please send a clear photo of the BACK of your Fayda card showing the square QR code, or your payment receipt.\n\nይህ ፎቶ ትክክለኛ የፋይዳ ብሔራዊ መታወቂያ QR ኮድ ወይም የክፍያ ደረሰኝ አልያዘም። የፋይዳ መታወቂያዎን ለማረጋገጥ የመታወቂያዎን ጀርባ (የካሬ QR ኮድ ያለበትን) ፎቶ ይላኩ፣ ወይም የክፍያ ደረሰኝዎን ይላኩ።</blockquote>`,
- parse_mode: 'HTML',
- reply_markup: {
- inline_keyboard: [
- [{ text: 'Verify Fayda / ፋይዳ አረጋግጥ', callback_data: 'verify_fayda' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- ],
- },
- });
- return NextResponse.json({ ok: true });
+   await sendTelegram('sendMessage', {
+     chat_id: chatId,
+     text: `<b>Photo Received / ፎቶ ደርሶናል</b>\n\n<blockquote>No valid Telebirr or bank payment receipt was detected in this photo. If you are paying for your 3-Month Pass, please send a clear screenshot showing the transaction reference, or use the menu below.\n\nበዚህ ፎቶ ውስጥ ትክክለኛ የክፍያ ደረሰኝ አልተገኘም። ለ3 ወር አባልነት ክፍያ ከሆነ፣ የግብይት መለያ ቁጥሩ በግልጽ የሚታይበትን ደረሰኝ ይላኩ ወይም ከታች ያለውን ዋና ማውጫ ይጠቀሙ።</blockquote>`,
+     parse_mode: 'HTML',
+     reply_markup: {
+       inline_keyboard: [
+         [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+       ],
+     },
+   });
+   return NextResponse.json({ ok: true });
  }
  }
  }
@@ -12965,52 +11960,6 @@ All administrators of this channel can now use bot admin features, and approved 
  };
 
  await sendSpaceStep9Photos(chatId, updatedDraft, activeMsgId);
- return NextResponse.json({ ok: true });
- }
-
- // Standalone Fayda FAN Input (from /fayda or gate cards)
- if (session.step === 'awaiting_standalone_fayda_fan') {
- if (update.message?.message_id) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
- }
- const activeMsgId = session.draft_data?.card_msg_id;
- const lang = getLanguage(session.draft_data, chatId);
- const isAm = lang === 'am';
-
- // Check if user uploaded a photo or image document of their Fayda QR code
- const media = extractMediaFileFromMessage(update.message);
- if (media) {
- const photoResult = await verifyFaydaMediaFromTelegram(update.message, chatId);
- if (!photoResult.success) {
- await sendOrEditCard(
- chatId,
- photoResult.message,
- [[{ text: 'Back to Main Menu / ወደ ዋና ማውጫ', callback_data: 'nav_start' }]],
- activeMsgId
- );
- return NextResponse.json({ ok: true });
- }
-
- await finalizeFaydaVerification(
- chatId,
- photoResult,
- 'awaiting_standalone_fayda_fan',
- session.draft_data,
- activeMsgId,
- {},
- update.message?.from
- );
- return NextResponse.json({ ok: true });
- }
-
- // Reject manual text or digits with bilingual guidance
- const manualGuidance = FAYDA_ERROR_GUIDANCE.MANUAL_TEXT_ENTERED;
- await sendOrEditCard(
- chatId,
- `${manualGuidance.en}\n\n${manualGuidance.am}`,
- [[{ text: 'Back to Main Menu / ወደ ዋና ማውጫ', callback_data: 'nav_start' }]],
- activeMsgId
- );
  return NextResponse.json({ ok: true });
  }
 
@@ -13772,99 +12721,6 @@ All administrators of this channel can now use bot admin features, and approved 
  return NextResponse.json({ ok: true });
  }
 
- // Step 9 Text Input: Fayda FAN Verification
- if (session.step === 'dyn_card_fayda_fan') {
- if (update.message?.message_id) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
- }
- const activeMsgId = session.draft_data?.card_msg_id;
- const lang = getLanguage(session.draft_data, chatId);
- const isAm = lang === 'am';
-
- // Check if user uploaded a photo or image document of Fayda QR
- const media = extractMediaFileFromMessage(update.message);
- if (media) {
- const photoResult = await verifyFaydaMediaFromTelegram(update.message, chatId);
- if (!photoResult.success) {
- await sendDynamicCardStep9FaydaFan(
- chatId,
- session.draft_data,
- activeMsgId,
- photoResult.message
- );
- return NextResponse.json({ ok: true });
- }
-
- await finalizeFaydaVerification(
- chatId,
- photoResult,
- 'dyn_card_fayda_fan',
- session.draft_data,
- activeMsgId,
- { is_seeker_wizard: true },
- update.message?.from
- );
- return NextResponse.json({ ok: true });
- }
-
- // Reject manual typing with bilingual guidance
- const manualGuidance = FAYDA_ERROR_GUIDANCE.MANUAL_TEXT_ENTERED;
- await sendDynamicCardStep9FaydaFan(
- chatId,
- session.draft_data,
- activeMsgId,
- `${manualGuidance.en}\n\n${manualGuidance.am}`
- );
- return NextResponse.json({ ok: true });
- }
-
- // Target User Verification before accepting match
- if (session.step && session.step.startsWith('awaiting_target_fayda_fan:')) {
- const matchId = session.step.split(':')[1];
- if (update.message?.message_id) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
- }
- const activeMsgId = session.draft_data?.card_msg_id;
- const lang = getLanguage(session.draft_data, chatId);
- const isAm = lang === 'am';
-
- // Check if user uploaded a photo or image document of Fayda QR
- const media = extractMediaFileFromMessage(update.message);
- if (media) {
- const photoResult = await verifyFaydaMediaFromTelegram(update.message, chatId);
- if (!photoResult.success) {
- await sendOrEditCard(
- chatId,
- photoResult.message,
- [[{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }]],
- activeMsgId
- );
- return NextResponse.json({ ok: true });
- }
-
- await finalizeFaydaVerification(
- chatId,
- photoResult,
- `awaiting_target_fayda_fan:${matchId}`,
- session.draft_data,
- activeMsgId,
- { target_match_id: matchId },
- update.message?.from
- );
- return NextResponse.json({ ok: true });
- }
-
- // Reject manual typing with bilingual guidance
- const manualGuidance = FAYDA_ERROR_GUIDANCE.MANUAL_TEXT_ENTERED;
- await sendOrEditCard(
- chatId,
- `${manualGuidance.en}\n\n${manualGuidance.am}`,
- [[{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }]],
- activeMsgId
- );
- return NextResponse.json({ ok: true });
- }
-
  // Matchmaker Wizard: Age Text Input
  if (session.step === 'awaiting_match_identity' || session.step === 'awaiting_match_age') {
  if (update.message?.message_id) {
@@ -14262,52 +13118,7 @@ All administrators of this channel can now use bot admin features, and approved 
  card_msg_id: undefined,
  lang,
  };
- await sendSeekerFaydaStep(chatId, updatedDraft);
- return NextResponse.json({ ok: true });
- }
-
- // Seeker Wizard: Fayda Upload / Review Handler (Resolves Dead-End State)
- if (session.step === 'awaiting_seeker_fayda_upload') {
- if (update.message?.message_id) {
- sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
- }
- const targetMsgId = session.draft_data?.card_msg_id;
- const lang = getLanguage(session.draft_data, chatId);
- const isAm = lang === 'am';
-
- const media = extractMediaFileFromMessage(update.message);
- if (media) {
- const photoResult = await verifyFaydaMediaFromTelegram(update.message, chatId);
- if (!photoResult.success) {
- await sendDynamicCardStep9FaydaFan(
- chatId,
- session.draft_data,
- targetMsgId,
- photoResult.message
- );
- return NextResponse.json({ ok: true });
- }
-
- await finalizeFaydaVerification(
- chatId,
- photoResult,
- 'awaiting_seeker_fayda_upload',
- session.draft_data,
- targetMsgId,
- { is_seeker_wizard: true },
- update.message?.from
- );
- return NextResponse.json({ ok: true });
- }
-
- // Reject manual text or digits with bilingual guidance
- const manualGuidance = FAYDA_ERROR_GUIDANCE.MANUAL_TEXT_ENTERED;
- await sendDynamicCardStep9FaydaFan(
- chatId,
- session.draft_data,
- targetMsgId,
- `${manualGuidance.en}\n\n${manualGuidance.am}`
- );
+ await sendSeekerReviewStep(chatId, updatedDraft);
  return NextResponse.json({ ok: true });
  }
 
@@ -14531,32 +13342,10 @@ All administrators of this channel can now use bot admin features, and approved 
 አሁን ማስታወቂያዎችን ወደ ቻናሉ መለጠፍ እና ያለምንም ተጨማሪ ክፍያ ለፈለጉት ክፍል ጓደኛ የግንኙነት ጥያቄ መላክ ይችላሉ!</blockquote>`.trim();
 
  await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: celebText,
- parse_mode: 'HTML',
+   chat_id: chatId,
+   text: celebText,
+   parse_mode: 'HTML',
  });
-
- const isFaydaVerified = await isUserFaydaVerified(chatId);
- if (!isFaydaVerified) {
- await saveSession({
- telegram_id: chatId,
- step: 'awaiting_standalone_fayda_fan',
- draft_data: {
- ...session.draft_data,
- membership_purpose: purpose,
- membership_metadata: metadata,
- },
- updated_at: new Date().toISOString(),
- });
- const nextStepNotice = `🛡️ <b>Next Step: Quick Identity Verification / ቀጣይ ደረጃ፡ የፋይዳ ማንነት ማረጋገጫ</b>\n\n<blockquote>Your 3-Month Membership Pass is active! To protect our community and ensure all roommate profiles are genuine and broker-free, please complete a 10-second identity verification with your Ethiopian National Fayda ID card.\n\nክፍያዎ ተረጋግጧል! ማህበረሰባችንን ከአጭበርባሪዎች እና ካልተፈቀዱ ደላሎች ለመጠበቅ፣ በፋይዳ ብሔራዊ መታወቂያ ካርድዎ ፈጣን የማንነት ማረጋገጫ ያድርጉ።</blockquote>`;
- await sendTelegram('sendMessage', {
- chat_id: chatId,
- text: nextStepNotice,
- parse_mode: 'HTML',
- });
- await sendFaydaGateCard(chatId, 'complete your profile and unlock all verified features');
- return NextResponse.json({ ok: true });
- }
 
  // Check if an accepted pending_payment match is now ready to reveal contacts
  try {
@@ -14618,7 +13407,7 @@ All administrators of this channel can now use bot admin features, and approved 
  }
  }
 
- // Legacy Unlock Reference Step -> Fail closed to unified 100 ETB Pass + Fayda + Double-Blind Flow
+ // Legacy Unlock Reference Step -> Fail closed to unified 100 ETB Pass + Double-Blind Flow
  if (session.step.startsWith('awaiting_payment_for_unlock:')) {
  const unlockAttemptStatus = await getPaymentVerifyAttemptStatus(chatId);
  if (unlockAttemptStatus.locked) {
@@ -14766,21 +13555,6 @@ All administrators of this channel can now use bot admin features, and approved 
  }
  await resetPaymentVerifyAttempts(chatId);
  await activateUserMembership(chatId, unlockOrderId, canonicalVerifiedRef);
-
- if (!(await isUserFaydaVerified(chatId))) {
- await saveSession({
- telegram_id: chatId,
- step: 'awaiting_standalone_fayda_fan',
- draft_data: {
- ...session.draft_data,
- membership_purpose: 'connect_request',
- membership_metadata: { targetProfileId: targetId, targetType },
- },
- updated_at: new Date().toISOString(),
- });
- await sendFaydaGateCard(chatId, 'verify your National ID before sending this connection request');
- return NextResponse.json({ ok: true });
- }
 
  await clearSession(chatId);
  if (targetId) {

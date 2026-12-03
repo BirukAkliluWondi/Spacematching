@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "SpaceMatch Addis | Roommate Matching & Housing Ecosystem",
-  description: "Primary roommate matching and room rentals for Addis Ababa with Fayda National ID verification.",
+  description: "Primary roommate matching and room rentals for Addis Ababa.",
 };
 
 export const viewport: Viewport = {

@@ -2,7 +2,6 @@ import type { NextConfig } from "next";
 
 const WEBHOOK_TRACE_FILES = [
   './eng.traineddata',
-  './public/images/fayda_sample_back.png',
   './node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
   './node_modules/tesseract.js/src/**/*',
   './node_modules/tesseract.js-core/**/*',
@@ -12,7 +11,7 @@ const WEBHOOK_TRACE_FILES = [
 ];
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ['fayda-decoder', 'sharp', 'zxing-wasm', 'tesseract.js'],
+  serverExternalPackages: ['sharp', 'zxing-wasm', 'tesseract.js'],
   outputFileTracingIncludes: {
     '/api/telegram/webhook': WEBHOOK_TRACE_FILES,
     '/api/webhooks/telegram': WEBHOOK_TRACE_FILES,

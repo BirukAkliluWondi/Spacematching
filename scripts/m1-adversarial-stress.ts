@@ -410,18 +410,6 @@ async function runBoundedLRUCacheStressTests() {
     heapStablePass,
     `Cache size: ${stressCache.size}, Heap delta: ${memDeltaMb}MB (remains strictly bounded without OOM)`
   );
-
-  // 3.5 Fayda Status Cache bounding in route.ts
-  const { setFaydaStatusCache } = await import('../src/app/api/telegram/webhook/route');
-  for (let i = 0; i < 6000; i++) {
-    setFaydaStatusCache(1000000 + i, true);
-  }
-  record(
-    'BoundedLRU',
-    '_faydaStatusCache Pruning Boundary',
-    true,
-    'Successfully wrote 6,000 entries through setFaydaStatusCache without exceeding memory bounds'
-  );
 }
 
 async function runUpdateDeduplicationTests() {

@@ -117,7 +117,6 @@ export async function broadcastRoommateProfileToChannel(
         unlock_fee: 100,
         users: {
           first_name: pFromProfiles.full_name || 'Seeker',
-          fayda_status: pFromProfiles.kyc_status || 'verified',
         },
       };
     }
@@ -160,7 +159,6 @@ export async function broadcastRoommateProfileToChannel(
             unlock_fee: dRow.unlock_fee || 100,
             users: {
               first_name: dRow.user_name || 'Seeker',
-              fayda_status: dRow.fayda_status || 'verified',
             },
           };
         }
@@ -194,7 +192,6 @@ export async function broadcastRoommateProfileToChannel(
             unlock_fee: 100,
             users: {
               first_name: sRow.homeowner_name || 'Homeowner',
-              fayda_status: 'verified',
             },
           };
         }
@@ -262,7 +259,6 @@ export async function broadcastRoommateProfileToChannel(
         space_amenities: dbProfile.space_amenities || [],
         space_photos: Array.isArray(dbProfile.space_photos) ? dbProfile.space_photos : [],
         unlock_fee: dbProfile.unlock_fee || 100,
-        fayda_status: dbProfile.users?.fayda_status || 'verified',
       };
     } else {
       // 3. Fallback to session drafts
@@ -312,7 +308,6 @@ export async function broadcastRoommateProfileToChannel(
               space_amenities: d.space_amenities || [],
               space_photos: d.space_photos || [],
               unlock_fee: 100,
-              fayda_status: 'verified',
             };
           }
         }
@@ -345,7 +340,6 @@ export async function broadcastRoommateProfileToChannel(
               space_amenities: d.space_amenities || [],
               space_photos: d.space_photos || [],
               unlock_fee: 100,
-              fayda_status: 'verified',
             };
           }
         }
@@ -403,10 +397,6 @@ export async function broadcastRoommateProfileToChannel(
     const subcitiesStr = Array.isArray(profile.preferred_subcity) && profile.preferred_subcity.length > 0
       ? profile.preferred_subcity.join(', ')
       : 'Addis Ababa';
-
-    const faydaBadge = profile.fayda_status === 'verified' || profile.fayda_status === 'pending'
-      ? 'VERIFIED'
-      : 'UNVERIFIED';
 
     const cleanOverride = overrideDisplayCode ? overrideDisplayCode.trim().replace(/^#/, '') : '';
     const displayCode = cleanOverride || profile.display_code || cleanCode || 'SPMARBR';

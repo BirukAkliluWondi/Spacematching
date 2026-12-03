@@ -30,27 +30,21 @@ export async function GET(request: Request) {
       const userFilters: string[] = [];
       const profileFilters: string[] = [];
 
-      // 1. Digits search: Fayda ID number (FAN/VID), partial FAN, or Telegram numeric ID
-      if (cleanDigits.length >= 3) {
-        userFilters.push(`fayda_id_number.ilike.%${cleanDigits}%`);
-        userFilters.push(`fayda_document_url.ilike.%${cleanDigits}%`);
-      }
-      if (digitOnly.length >= 3 && digitOnly !== cleanDigits) {
-        userFilters.push(`fayda_id_number.ilike.%${digitOnly}%`);
-        userFilters.push(`fayda_document_url.ilike.%${digitOnly}%`);
-      }
-
+      // 1. Digits search: Telegram numeric ID or partial phone digits
       if (isPureNumeric && cleanDigits.length <= 15) {
         const num = Number(cleanDigits);
         userFilters.push(`telegram_id.eq.${num}`);
         profileFilters.push(`telegram_id.eq.${num}`);
+      }
+      if (cleanDigits.length >= 4) {
+        userFilters.push(`phone_number.ilike.%${cleanDigits}%`);
+        profileFilters.push(`phone_number.ilike.%${cleanDigits}%`);
       }
 
       // 2. Full text / phrase match across resident names and usernames
       userFilters.push(`first_name.ilike.%${safeText}%`);
       userFilters.push(`last_name.ilike.%${safeText}%`);
       userFilters.push(`username.ilike.%${safeText}%`);
-      userFilters.push(`fayda_document_url.ilike.%${safeText}%`);
 
       profileFilters.push(`full_name.ilike.%${safeText}%`);
       profileFilters.push(`telegram_username.ilike.%${safeText}%`);
@@ -62,7 +56,6 @@ export async function GET(request: Request) {
         for (const token of tokens.slice(0, 4)) {
           userFilters.push(`first_name.ilike.%${token}%`);
           userFilters.push(`last_name.ilike.%${token}%`);
-          userFilters.push(`fayda_document_url.ilike.%${token}%`);
           profileFilters.push(`full_name.ilike.%${token}%`);
         }
       }
@@ -157,9 +150,6 @@ export async function GET(request: Request) {
         const synthFirstName = nameParts[0] || 'Resident';
         const synthLastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : null;
         const synthUsername = prof.telegram_username ? prof.telegram_username.replace(/^@/, '') : null;
-        const isVer = prof.kyc_status === 'verified';
-        const isPend = prof.kyc_status === 'pending';
-
         usersMap.set(tgId, {
           id: prof.id || `profile-${tgId}`,
           telegram_id: tgId,
@@ -168,10 +158,6 @@ export async function GET(request: Request) {
           username: synthUsername,
           phone_number: prof.phone_number || null,
           role: 'renter',
-          fayda_status: isVer ? 'verified' : isPend ? 'pending' : 'unverified',
-          fayda_id_number: null,
-          fayda_verified_at: isVer ? prof.created_at : null,
-          fayda_document_url: null,
           gender: prof.gender || prof.my_gender || null,
           created_at: prof.created_at || new Date().toISOString(),
           updated_at: prof.created_at || new Date().toISOString(),
@@ -186,25 +172,12 @@ export async function GET(request: Request) {
 
     const formatted = consolidatedList.map((u) => {
       const prof = profilesMap.get(Number(u.telegram_id));
-      let faydaMeta: any = null;
-      if (u.fayda_document_url && typeof u.fayda_document_url === 'string' && u.fayda_document_url.startsWith('{')) {
-        try {
-          faydaMeta = JSON.parse(u.fayda_document_url);
-        } catch {}
-      }
-
-      const isVerified = u.fayda_status === 'verified' || prof?.kyc_status === 'verified';
-      const isPending = u.fayda_status === 'pending' || prof?.kyc_status === 'pending';
-
       const officialName =
-        faydaMeta?.full_name ||
         prof?.full_name ||
         [u.first_name, u.last_name].filter(Boolean).join(' ') ||
         'Not provided';
 
-      const fan = faydaMeta?.fan || u.fayda_id_number || null;
-      const dob = faydaMeta?.date_of_birth || faydaMeta?.dob || null;
-      const gender = faydaMeta?.gender || prof?.gender || u.gender || null;
+      const gender = prof?.gender || u.gender || null;
 
       return {
         id: u.id,
@@ -215,16 +188,6 @@ export async function GET(request: Request) {
         username: u.username || prof?.telegram_username?.replace('@', '') || null,
         phone_number: prof?.phone_number || u.phone_number || null,
         gender,
-        fayda_id_number: fan,
-        fayda_status: isVerified ? 'verified' : isPending ? 'pending' : 'unverified',
-        fayda_verified_at: u.fayda_verified_at || faydaMeta?.verified_at || null,
-        fayda_dob: dob,
-        fayda_metadata: faydaMeta,
-        verification_method: faydaMeta?.verified_source
-          ? (faydaMeta.verified_source.includes('qr') || faydaMeta.verified_source.includes('rs256')
-              ? 'Offline RS256/CBOR QR Verification'
-              : 'In-Memory Card OCR Engine')
-          : (isVerified ? 'Fayda Verification Engine' : 'N/A'),
         role: u.role || 'renter',
         display_code: prof?.display_code ? `#${prof.display_code.toUpperCase().replace(/^#/, '')}` : null,
         profile_status: prof?.status || null,

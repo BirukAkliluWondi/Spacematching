@@ -58,7 +58,6 @@ export interface RoommateSeekerSummary {
   preferred_gender: string;
   budget_max: number;
   lifestyle_bio: string;
-  fayda_status: 'unverified' | 'pending' | 'verified' | 'rejected';
   unlock_fee: number;
   created_at: string;
 }
@@ -71,8 +70,6 @@ interface FeedViewProps {
   onRetry?: () => void;
   onSelectSpace: (spaceId: string) => void;
   botUsername?: string;
-  onOpenFaydaModal?: () => void;
-  faydaStatus?: string;
 }
 
 export function FeedView({
@@ -83,8 +80,6 @@ export function FeedView({
   onRetry,
   onSelectSpace,
   botUsername = 'Spacematchaddis_bot',
-  onOpenFaydaModal,
-  faydaStatus = 'unverified',
 }: FeedViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMainTab, setActiveMainTab] = useState<'seekers' | 'spaces'>('seekers');
@@ -94,12 +89,6 @@ export function FeedView({
   const [selectedSubcityFilter, setSelectedSubcityFilter] = useState<string>('All');
 
   const openBotUrl = (e: React.MouseEvent, url: string) => {
-    if (faydaStatus !== 'verified') {
-      e.preventDefault();
-      e.stopPropagation();
-      onOpenFaydaModal?.();
-      return;
-    }
     const tg = typeof window !== 'undefined' ? (window as any).Telegram?.WebApp : null;
     if (tg && typeof tg.openTelegramLink === 'function') {
       e.preventDefault();
@@ -110,16 +99,6 @@ export function FeedView({
         window.open(url, '_blank');
       }
     }
-  };
-
-  const handleGatedAction = (e: React.MouseEvent) => {
-    if (faydaStatus !== 'verified') {
-      e.preventDefault();
-      e.stopPropagation();
-      onOpenFaydaModal?.();
-      return false;
-    }
-    return true;
   };
 
   const toggleSave = (e: React.MouseEvent, id: string) => {
@@ -216,7 +195,7 @@ export function FeedView({
               </div>
               <p className="text-[11px] text-slate-400 flex items-center gap-1">
                 <MapPin className="w-3 h-3 text-[#0088CC]" />
-                <span>Addis Ababa • Verified Fayda ID</span>
+                <span>Addis Ababa • Roommate Network</span>
               </p>
             </div>
           </div>
@@ -339,37 +318,7 @@ export function FeedView({
             )}
           </div>
         )}
-        {/* Fayda ID Verification Gate / Status Banner */}
-        {faydaStatus !== 'verified' ? (
-          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-blue-500/15 to-[#0088CC]/15 border border-amber-500/35 flex items-center justify-between gap-3 shadow-lg backdrop-blur-xl">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0">
-                <ShieldAlert className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-white leading-tight">Fayda Verification Required</p>
-                <p className="text-[10px] text-slate-300">Verify your ID to post profiles and unlock contacts</p>
-              </div>
-            </div>
-            <button
-              onClick={onOpenFaydaModal}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-[#0088CC] hover:opacity-95 text-slate-950 font-black text-[11px] shadow-md shrink-0 flex items-center gap-1 active:scale-95 transition-all"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Scan QR</span>
-            </button>
-          </div>
-        ) : (
-          <div className="px-3.5 py-2 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-xs backdrop-blur-md">
-            <div className="flex items-center gap-2 text-emerald-400 font-semibold text-[11px]">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Fayda Verified Resident · Full Access</span>
-            </div>
-            <span className="text-[10px] text-emerald-300 font-black bg-emerald-500/20 px-2 py-0.5 rounded-md border border-emerald-500/30">
-              VERIFIED
-            </span>
-          </div>
-        )}
+        {/* Status Notice Removed: Direct open browsing without Fayda gate */}
 
         {activeMainTab === 'seekers' ? (
           /* ================================================================= */
@@ -377,9 +326,9 @@ export function FeedView({
           /* ================================================================= */
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Showing <strong>{filteredSeekers.length}</strong> verified roommate seekers</span>
+              <span>Showing <strong>{filteredSeekers.length}</strong> roommate seekers</span>
               <span className="text-[10px] text-emerald-400 font-bold bg-emerald-500/15 px-2 py-0.5 rounded-md border border-emerald-500/30">
-                Fayda Verified First
+                Phone Verified Community
               </span>
             </div>
 
@@ -430,12 +379,6 @@ export function FeedView({
                           <h3 className="font-bold text-sm text-white">
                             {seeker.display_name || seeker.first_name}
                           </h3>
-                          {seeker.fayda_status === 'verified' && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-black text-emerald-400 flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                              Fayda ID Verified
-                            </span>
-                          )}
                         </div>
                         <p className="text-[11px] text-slate-400">
                           {seeker.my_gender} • Seeking {seeker.preferred_gender} Roommate
@@ -578,10 +521,6 @@ export function FeedView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (faydaStatus !== 'verified') {
-                            onOpenFaydaModal?.();
-                            return;
-                          }
                           onSelectSpace(space.id);
                         }}
                         className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-[11px] shadow-md shadow-emerald-500/25 transition-all active:scale-95"
@@ -632,14 +571,6 @@ export function FeedView({
               {savedIds.length}
             </span>
           )}
-        </button>
-
-        <button
-          onClick={onOpenFaydaModal}
-          className="flex flex-col items-center gap-1 text-slate-400 hover:text-[#0088CC] transition-all"
-        >
-          <ShieldCheck className="w-5 h-5 text-[#0088CC]" />
-          <span className="text-[10px] text-[#0088CC] font-bold">Fayda / ፋይዳ</span>
         </button>
 
         <a

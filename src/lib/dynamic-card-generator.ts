@@ -12,7 +12,7 @@ import path from 'path';
 import React from 'react';
 import { ImageResponse } from 'next/og';
 
-export type CardScreenType = 'start' | 'post_branch' | 'membership' | 'fayda' | 'search' | 'my_listings' | 'congratulations';
+export type CardScreenType = 'start' | 'post_branch' | 'membership' | 'search' | 'my_listings' | 'congratulations';
 
 export interface DynamicCardParams {
   screenType?: CardScreenType;
@@ -248,9 +248,9 @@ function getCardConfig(type: CardScreenType, params: DynamicCardParams): CardCon
         },
         pillar3: {
           icon: 'shield',
-          title: 'Fayda Verified',
-          amharic: 'የፋይዳ ማረጋገጫ',
-          desc: 'Every listing is cryptographically verified to eliminate brokers.',
+          title: 'Private Matches',
+          amharic: 'ሙሉ ሚስጥራዊነት',
+          desc: 'Contacts stay private until both sides accept a connection.',
         },
       };
 
@@ -280,35 +280,6 @@ function getCardConfig(type: CardScreenType, params: DynamicCardParams): CardCon
           title: 'All-Inclusive',
           amharic: 'የ3 ወር ያልተገደበ',
           desc: 'Send connection requests to all verified listings across Addis.',
-        },
-      };
-
-    case 'fayda':
-      return {
-        badgeText: 'FAYDA SHIELD · ብሔራዊ መታወቂያ',
-        badgeColor: '#4ae176',
-        badgeBg: 'rgba(74, 225, 118, 0.15)',
-        badgeBorder: '#003915',
-        greeting: 'Zero Storage Verification · ሙሉ ደህንነት',
-        headline: 'Cryptographic Fayda Shield',
-        subheadline: '100% የተረጋገጠ እና ከአጭበርባሪ ደላላ ነፃ ማህበረሰብ',
-        pillar1: {
-          icon: 'shield',
-          title: 'In-Memory Only',
-          amharic: 'በRAM ብቻ የሚረጋገጥ',
-          desc: 'ID photos are checked in volatile RAM and deleted immediately.',
-        },
-        pillar2: {
-          icon: 'search',
-          title: 'QR Code Signature',
-          amharic: 'የQR ዲጂታል ማረጋገጫ',
-          desc: 'Cryptographic RS256 signature verification in milliseconds.',
-        },
-        pillar3: {
-          icon: 'connection',
-          title: 'Double-Blind Privacy',
-          amharic: 'ሙሉ ሚስጥራዊነት',
-          desc: 'Contacts stay 100% hidden until both sides accept connection.',
         },
       };
 
@@ -364,9 +335,9 @@ function getCardConfig(type: CardScreenType, params: DynamicCardParams): CardCon
         },
         pillar3: {
           icon: 'shield',
-          title: 'Verified Resident',
-          amharic: 'የተረጋገጠ አባል',
-          desc: 'Keep your 90-day pass and Fayda verified status active.',
+          title: 'Active Resident',
+          amharic: 'ንቁ አባል',
+          desc: 'Keep your 90-day pass and active listing status ready.',
         },
       };
 
@@ -408,18 +379,18 @@ function getCardConfig(type: CardScreenType, params: DynamicCardParams): CardCon
         badgeBorder: memBadgeBorder,
         greeting: `Welcome, ${cleanName}! · እንኳን ደህና መጡ!`,
         headline: 'Find Your Ideal Roommate',
-        subheadline: 'የተረጋገጡ የቤት አጋሮች እና ክፍሎች በአዲስ አበባ',
+        subheadline: 'ተስማሚ የቤት አጋሮች እና ክፍሎች በአዲስ አበባ',
         pillar1: {
           icon: 'search',
           title: 'Smart Matchmaker',
           amharic: 'የቤት አጋር ፈልግ',
-          desc: 'Filter verified roommates by sub-city, budget & lifestyle.',
+          desc: 'Filter compatible roommates by sub-city, budget & lifestyle.',
         },
         pillar2: {
           icon: 'shield',
-          title: 'Fayda ID Verified',
-          amharic: 'የፋይዳ ማረጋገጫ',
-          desc: 'Instant cryptographic QR verification in volatile RAM.',
+          title: 'Double-Blind Privacy',
+          amharic: 'ሙሉ ሚስጥራዊነት',
+          desc: 'Phone and contacts stay private until mutual consent.',
         },
         pillar3: {
           icon: 'connection',
@@ -762,10 +733,6 @@ export async function generatePostBranchCardPng(params: DynamicCardParams = {}):
 
 export async function generateMembershipCardPng(params: DynamicCardParams = {}): Promise<Buffer> {
   return generateCardPng('membership', params);
-}
-
-export async function generateFaydaCardPng(params: DynamicCardParams = {}): Promise<Buffer> {
-  return generateCardPng('fayda', params);
 }
 
 export async function generateSearchCardPng(params: DynamicCardParams = {}): Promise<Buffer> {

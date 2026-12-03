@@ -21,7 +21,7 @@ async function promoteToAdmin() {
     if (existingUser) {
       const { data, error } = await supabaseAdmin
         .from('users')
-        .update({ role: 'admin', fayda_status: 'verified' })
+        .update({ role: 'admin' })
         .eq('id', existingUser.id)
         .select();
 
@@ -41,7 +41,6 @@ async function promoteToAdmin() {
           first_name: uname,
           username: uname,
           role: 'admin',
-          fayda_status: 'verified',
         });
 
       if (error) {

@@ -37,9 +37,6 @@ function compactUser(u: any) {
     last_name: u.last_name || null,
     username: u.username || null,
     phone_number: u.phone_number || null,
-    fayda_status: u.fayda_status || null,
-    fayda_id_number: u.fayda_id_number || null,
-    fayda_dob: u.fayda_dob || null,
     role: u.role || null,
     created_at: u.created_at || null,
   };
@@ -101,7 +98,6 @@ function compactDraft(d: any) {
 
 export async function toolSearchUsers(args: {
   query?: string;
-  fayda_status?: string;
   role?: string;
   limit?: number;
 }) {
@@ -115,9 +111,6 @@ export async function toolSearchUsers(args: {
     .order('created_at', { ascending: false })
     .limit(limit);
 
-  if (args.fayda_status && ['verified', 'pending', 'unverified'].includes(args.fayda_status)) {
-    uQuery = uQuery.eq('fayda_status', args.fayda_status);
-  }
   if (args.role && ['admin', 'renter'].includes(args.role.toLowerCase())) {
     uQuery = uQuery.eq('role', args.role.toLowerCase());
   }
@@ -129,10 +122,8 @@ export async function toolSearchUsers(args: {
       `first_name.ilike.%${clean}%`,
       `last_name.ilike.%${clean}%`,
       `username.ilike.%${clean}%`,
+      `phone_number.ilike.%${clean}%`,
     ];
-    if (digits.length >= 3) {
-      userOr.push(`fayda_id_number.ilike.%${digits}%`);
-    }
     if (/^\d{1,15}$/.test(digits)) {
       userOr.push(`telegram_id.eq.${Number(digits)}`);
     }
@@ -476,13 +467,13 @@ async function fetchAllOrdersRows() {
 
 async function fetchUserProfileMap(telegramIds: number[]) {
   const cleanIds = Array.from(new Set(telegramIds.filter((id) => Number.isFinite(id) && id > 0)));
-  const map = new Map<number, { name: string | null; username: string | null; phone: string | null; fayda_status: string | null; display_code: string | null }>();
+  const map = new Map<number, { name: string | null; username: string | null; phone: string | null; display_code: string | null }>();
   if (cleanIds.length === 0) return map;
 
   const [uRes, pRes] = await Promise.all([
     supabaseAdmin
       .from('users')
-      .select('telegram_id, first_name, last_name, username, phone_number, fayda_status')
+      .select('telegram_id, first_name, last_name, username, phone_number')
       .in('telegram_id', cleanIds),
     supabaseAdmin
       .from('profiles')
@@ -497,7 +488,6 @@ async function fetchUserProfileMap(telegramIds: number[]) {
       name: p.full_name || null,
       username: p.telegram_username || null,
       phone: p.phone_number || null,
-      fayda_status: null,
       display_code: p.display_code || null,
     });
   }
@@ -510,7 +500,6 @@ async function fetchUserProfileMap(telegramIds: number[]) {
       name: fullName || prev?.name || null,
       username: u.username || prev?.username || null,
       phone: u.phone_number || prev?.phone || null,
-      fayda_status: u.fayda_status || null,
       display_code: prev?.display_code || null,
     });
   }
@@ -656,7 +645,6 @@ export async function toolGetFinancialSummary(args: { limit?: number } = {}) {
       name: info?.name || 'Member',
       username: info?.username || null,
       phone_number: info?.phone || null,
-      fayda_status: info?.fayda_status || null,
       display_code: info?.display_code || null,
       total_paid_etb: p.total_paid_etb,
       completed_orders: p.completed_orders,
@@ -763,10 +751,9 @@ export async function toolSearchOrders(args: {
 }
 
 export async function toolGetPlatformStats() {
-  const [usersRes, verifiedUsersRes, profilesRes, draftsRes, pendingRes, spacesRes, matchesRes, allOrders] =
+  const [usersRes, profilesRes, draftsRes, pendingRes, spacesRes, matchesRes, allOrders] =
     await Promise.all([
       supabaseAdmin.from('users').select('id', { count: 'exact', head: true }),
-      supabaseAdmin.from('users').select('id', { count: 'exact', head: true }).eq('fayda_status', 'verified'),
       supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }),
       supabaseAdmin.from('pending_roommate_drafts').select('id', { count: 'exact', head: true }),
       supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }).eq('status', 'paused').eq('onboarding_step', 'pending_approval'),
@@ -786,7 +773,6 @@ export async function toolGetPlatformStats() {
   return {
     _note: 'AGGREGATE COUNTS ONLY. Contains NO user names, IDs, phones, or listings. Never invent or list people from this output; call search_users, get_financial_summary, or list_recent_posts instead.',
     total_users: usersRes.count || 0,
-    fayda_verified_users: verifiedUsersRes.count || 0,
     total_profiles: profilesRes.count || 0,
     total_roommate_posts_in_history: draftsRes.count || 0,
     pending_channel_approvals: pendingRes.count || 0,
@@ -810,12 +796,11 @@ const GROQ_TOOLS = [
     type: 'function',
     function: {
       name: 'search_users',
-      description: 'List or search registered SpaceMatch users and profiles by name, @username, phone number, Telegram ID, display_code, Fayda FAN, fayda_status, or role. ALWAYS call this tool whenever the admin asks to list users, verified users, pending users, or admins.',
+      description: 'List or search registered SpaceMatch users and profiles by name, @username, phone number, Telegram ID, display_code, or role. ALWAYS call this tool whenever the admin asks to list users, residents, or admins.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Optional name, @username, phone, Telegram ID, SPMARBR code, or Fayda digits. Leave empty when listing all users of a given status/role.' },
-          fayda_status: { type: 'string', enum: ['verified', 'pending', 'unverified'] },
+          query: { type: 'string', description: 'Optional name, @username, phone, Telegram ID, or SPMARBR code. Leave empty when listing all users of a given role.' },
           role: { type: 'string', enum: ['admin', 'renter'] },
           limit: { type: 'number', description: 'Max records to return (default 25, max 50)' },
         },
@@ -981,7 +966,7 @@ const INTERNAL_LEAK_PATTERNS: RegExp[] = [
   /\b(bot_sessions|roommate_posts|payment_orders|roommate_matches)\b/,
   /\b(openai\/gpt-oss|gpt-oss-120b|gpt-oss-20b|qwen\/qwen|qwen3\.8|llama-3|llama-3\.1|llama-3\.3)\b/i,
   /(Core Data Areas Stored|How You Can Query Each Area|Key Fields\s*\(displayed)/i,
-  /`(telegram_id|owner_telegram_id|requester_telegram_id|target_telegram_id|buyer_telegram_id|fayda_status|amount_etb|payment_status|transaction_reference|pending_acceptance|pending_payment)`/i,
+  /`(telegram_id|owner_telegram_id|requester_telegram_id|target_telegram_id|buyer_telegram_id|amount_etb|payment_status|transaction_reference|pending_acceptance|pending_payment)`/i,
 ];
 
 const FRIENDLY_TOOL_LABELS: Record<string, string> = {
@@ -1006,7 +991,7 @@ function isDisallowedAdminAiQuestion(question: string): boolean {
 
 function sanitizeAdminAiAnswer(answer: string): string {
   // Strip accidental markdown backticks around common field words before leak checking
-  const cleaned = answer.replace(/`(telegram_id|fayda_status|payment_status|transaction_reference|role)`/gi, '$1');
+  const cleaned = answer.replace(/`(telegram_id|payment_status|transaction_reference|role)`/gi, '$1');
   if (INTERNAL_LEAK_PATTERNS.some((re) => re.test(cleaned))) {
     return OUT_OF_SCOPE_REFUSAL;
   }

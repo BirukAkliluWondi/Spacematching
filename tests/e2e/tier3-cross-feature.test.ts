@@ -30,9 +30,6 @@ import {
   dispatchOrdersVerify,
   TestExecutionCollector,
 } from '../../scripts/helpers/test-harness';
-import {
-  generateAuthenticFaydaQrBuffer,
-} from '../../scripts/helpers/synthetic-fayda';
 import { getSession, saveSession, clearSession, saveRoommateDraft, invalidateMembershipCache } from '../../src/lib/bot-session-store';
 import { supabaseAdmin } from '../../src/lib/supabase-server';
 
@@ -301,41 +298,24 @@ export async function runTier3Tests(collector: TestExecutionCollector): Promise<
   );
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 5. Standalone Fayda Photo Verify -> Non-Gated Space Listing
+  // 5. Direct Space Listing Without Fayda Gate
   // ═══════════════════════════════════════════════════════════════════════════
 
   await executeTest(
-    'Fayda Verification Continuity',
-    'User who verifies via authentic Fayda photo can immediately post spaces without re-gating',
+    'Direct Space Listing Continuity',
+    'User can navigate directly to post_branch_space without Fayda gating',
     async () => {
       const chatId = 30040;
       await clearSession(chatId);
 
-      // 1. Verify user via authentic synthetic Fayda photo
-      const fixture = await generateAuthenticFaydaQrBuffer({
-        fullName: 'Kidus Yohannes',
-        fan: '7729104728193845',
-        gender: 'M',
-      });
-      registerMockTelegramPhoto('t3_fayda_photo_valid', fixture.pngBuffer);
-
-      await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-      await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 't3_fayda_photo_valid'));
-
-      // 2. Verified status persisted in session
-      const session = getSession(chatId);
-      session.draft_data = { ...session.draft_data, fayda_status: 'verified' };
-      await saveSession(session, true);
-
-      // 3. User navigates to post space -> advances cleanly
       clearCapturedTelegramCalls();
       const spaceRes = await dispatchWebhookUpdate(createTelegramCallbackUpdate(chatId, 'post_branch_space'));
       if (spaceRes.status !== 200) throw new Error(`Expected HTTP 200, got ${spaceRes.status}`);
       const calls = getCapturedTelegramCalls();
-      const hasSpacePrompt = calls.some((c) =>
-        c.payload?.text && (c.payload.text.includes('space') || c.payload.text.includes('መኝታ'))
+      const hasSpaceOrAdminPrompt = calls.some((c) =>
+        c.payload?.text && (c.payload.text.includes('space') || c.payload.text.includes('መኝታ') || c.payload.text.includes('Room'))
       );
-      if (!hasSpacePrompt) throw new Error('Expected space questionnaire prompt');
+      if (!hasSpaceOrAdminPrompt) throw new Error('Expected space questionnaire or host card prompt');
     }
   );
 

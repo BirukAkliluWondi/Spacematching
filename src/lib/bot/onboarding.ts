@@ -4,7 +4,7 @@
  * Conversational onboarding state machine for SpaceMatch Addis.
  *
  * Step progression:
- *   gender → locations → budget → move_in → traits → phone → kyc → completed
+ *   gender → locations → budget → move_in → traits → phone → completed
  *
  * This module exports two primary entry points consumed by the webhook route:
  *   - handleOnboardingMessage()   → called for incoming text/contact/photo messages
@@ -16,13 +16,6 @@
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { BoundedLRUCache, getSession, saveSession, getUserMembershipStatus, getManagedChannels } from '@/lib/bot-session-store';
 import { TOP_10_ADDIS_PRESETS } from '@/lib/locations';
-import {
-  verifyFaydaPhotoUpload,
-  extractMediaFileFromMessage,
-  downloadTelegramFile,
-  FAYDA_ERROR_GUIDANCE,
-  applyVerifiedFayda,
-} from '@/lib/bot/fayda-photo-verifier';
 import {
   sendMessage,
   editMessageText,
@@ -83,7 +76,6 @@ const ONBOARDING_STEPS = [
   'move_in',
   'traits',
   'phone',
-  'kyc',
 ] as const;
 
 type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
@@ -316,93 +308,6 @@ async function sendPhoneStep(chatId: number) {
       ],
       one_time_keyboard: true,
       resize_keyboard: true,
-    }
-  );
-}
-
-async function sendKycStep(chatId: number) {
-  // [DISABLED - Mini App not ready] const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://spacematch1-flax.vercel.app';
-
-  // Check if already verified
-  try {
-    const { data: user } = await supabaseAdmin
-      .from('users')
-      .select('fayda_status, fayda_id_number')
-      .eq('telegram_id', chatId)
-      .maybeSingle();
-
-    if (user?.fayda_status === 'verified' && user?.fayda_id_number) {
-      const { data: codeRow } = await supabaseAdmin.rpc('generate_display_code');
-      const displayCode: string = codeRow || `RM${Date.now()}`;
-      const memStatus = await getUserMembershipStatus(chatId);
-      const savedProf = await updateProfile(chatId, {
-        kyc_status: 'verified',
-        status: memStatus.isActive ? 'active' : 'paused',
-        onboarding_step: 'completed',
-        display_code: displayCode,
-      });
-
-      if (!memStatus.isActive) {
-        const currentSess = getSession(chatId);
-        await saveSession({
-          telegram_id: chatId,
-          step: 'idle',
-          draft_data: {
-            ...(currentSess.draft_data || {}),
-            membership_purpose: 'post_channel',
-            membership_metadata: { ...(savedProf || {}), display_code: displayCode },
-          },
-          updated_at: new Date().toISOString(),
-        }, true);
-
-        await sendMessage(
-          chatId,
-          `<b>Fayda ID Verified! / የፋይዳ መታወቂያዎ ተረጋግጧል!</b>\n\n<blockquote>Your profile (<code>#${escapeHtml(displayCode)}</code>) is saved! Activate your <b>3-Month Membership Pass (100 ETB)</b> to submit for channel review and send unlimited roommate requests.\n\nመረጃዎ (<code>#${escapeHtml(displayCode)}</code>) ተመዝግቧል! ወደ ቻናሉ ለመላክ የ<b>3 ወር አባልነት (100 ETB)</b> ያግብሩ።</blockquote>`,
-          {
-            inline_keyboard: [
-              [{ text: 'Activate Pass / አባልነት ክፈት >', callback_data: 'view_membership_pass' }],
-              [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-            ],
-          }
-        );
-        return;
-      }
-
-      await sendMessage(
-        chatId,
-        `<b>Profile Ready / መረጃዎ ተዘጋጅቷል</b>\n\n<blockquote><b>Listing Overview • Addis Ababa</b>\n• <b>Listing Code / ኮድ:</b> <code>#${escapeHtml(displayCode)}</code>\n• <b>Status / ሁኔታ:</b> <b>Verified Resident / የተረጋገጠ</b></blockquote>\n\nContacts remain private until mutual match. / ሁለታችሁም እስክትስማሙ ድረስ ስልክና መረጃ ሚስጥራዊ ነው።`,
-        {
-          inline_keyboard: [
-            [{ text: 'Find Roommates / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
-            [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-          ],
-        }
-      );
-      return;
-    }
-  } catch {}
-
-  await sendMessage(
-    chatId,
-    `<b>Fayda ID Verification / የፋይዳ ማረጋገጫ</b>
-
-<blockquote>Send a clear photo of the back of your Fayda card showing the QR code right here in chat.
-የQR ኮዱ የሚታይበትን የመታወቂያዎን ጀርባ ፎቶ እዚሁ ይላኩ።</blockquote>`,
-    {
-      inline_keyboard: [
-        [
-          {
-            text: 'Why Fayda? / ለምን ፋይዳ?',
-            callback_data: 'why_fayda_id',
-          },
-        ],
-        [
-          {
-            text: 'Main Menu / ዋና ማውጫ',
-            callback_data: 'nav_start',
-          },
-        ],
-      ],
     }
   );
 }
@@ -675,151 +580,91 @@ export async function handleOnboardingMessage(
       return true;
     }
 
-    const phoneUpdates: Record<string, unknown> = {
+    const { data: codeRow } = await supabaseAdmin.rpc('generate_display_code');
+    const displayCode: string = codeRow || `RM${Date.now()}`;
+
+    const tgFullName =
+      fullName ||
+      [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ') ||
+      undefined;
+
+    const updatedProfile = await updateProfile(chatId, {
       phone_number: phone,
-      onboarding_step: 'kyc',
-    };
-    if (fullName) phoneUpdates.full_name = fullName;
-    await updateProfile(chatId, phoneUpdates);
+      status: 'paused',
+      onboarding_step: 'pending_approval',
+      display_code: displayCode,
+      telegram_username: telegramUsername || null,
+      ...(tgFullName ? { full_name: tgFullName } : {}),
+    });
 
-    await sendKycStep(chatId);
-    return true;
-  }
-
-  // ── KYC photo & document upload (In-memory extraction only - 0 bytes saved to storage) ──
-  const kycMedia = extractMediaFileFromMessage(message);
-
-  // Reject any non-media message during KYC with bilingual guidance
-  if (step === 'kyc' && !kycMedia) {
-    const guidance = FAYDA_ERROR_GUIDANCE.MANUAL_TEXT_ENTERED;
-    await sendMessage(chatId, `${guidance.en}\n\n${guidance.am}`);
-    return true;
-  }
-
-  if (step === 'kyc' && kycMedia) {
-    if ('error' in kycMedia) {
-      await sendMessage(chatId, `${kycMedia.messageEn}\n\n${kycMedia.messageAm}`);
+    if (!updatedProfile) {
+      await sendMessage(
+        chatId,
+        `<b>Could Not Save Profile / መረጃውን ማስቀመጥ አልተቻለም</b>\n\n<blockquote>Please try again later or contact the coordinator.\nእባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ ወይም አስተዳዳሪውን ያነጋግሩ።</blockquote>`
+      );
       return true;
     }
 
-    try {
+    // Enforce 100 ETB 3-Month Membership Pass before public channel broadcast (Invariant 7 & 8)
+    const memStatus = await getUserMembershipStatus(chatId);
+    const channels = await getManagedChannels();
+    const activeCh = channels.find((c) => c.is_active);
+    const rawChRef = String(activeCh?.channel_username || activeCh?.channel_id || process.env.TELEGRAM_CHANNEL_ID || '@roommate_addis').trim();
+    const chUrl = rawChRef.startsWith('-100')
+      ? `https://t.me/c/${rawChRef.slice(4)}`
+      : /^-\d+$/.test(rawChRef)
+      ? ''
+      : `https://t.me/${rawChRef.replace(/^@/, '')}`;
+
+    if (!memStatus.isActive) {
+      const currentSess = getSession(chatId);
+      await saveSession({
+        telegram_id: chatId,
+        step: 'idle',
+        draft_data: {
+          ...(currentSess.draft_data || {}),
+          membership_purpose: 'post_channel',
+          membership_metadata: { ...updatedProfile, display_code: displayCode },
+        },
+        updated_at: new Date().toISOString(),
+      }, true);
+
       await sendMessage(
         chatId,
-        `<b>Processing Identity Document in Memory... / ሰነዱ እየተመረመረ ነው...</b>\n\n<blockquote>Validating official cryptographic signature... Zero images are saved to storage.\nይፋዊ ዲጂታል ፊርማው እየተረጋገጠ ነው... ፎቶው በሲስተሙ ውስጥ አይቀመጥም።</blockquote>`
-      );
-
-      // 1. Download into RAM buffer (Zero persistent storage)
-      const fileBuffer = await downloadTelegramFile(kycMedia.fileId);
-
-      // 2. Decode & verify cryptographically
-      const verifyResult = await verifyFaydaPhotoUpload(fileBuffer, chatId);
-
-      if (!verifyResult.success) {
-        await sendMessage(chatId, verifyResult.message || `${verifyResult.messageEn}\n\n${verifyResult.messageAm}`);
-        return true;
-      }
-
-      // 3. Persist verified status across users, profiles, roommate_profiles
-      await applyVerifiedFayda(chatId, verifyResult, message.from);
-
-      const maskedFan = verifyResult.fan.length >= 4 ? `•••• •••• ${verifyResult.fan.slice(-4)}` : 'Verified';
-      const verifiedNameLine = verifyResult.fullName ? `\n• <b>Name / ስም:</b> ${escapeHtml(verifyResult.fullName)}` : '';
-      await sendMessage(
-        chatId,
-        `✅ <b>Fayda Verification Successful! / የፋይዳ መታወቂያዎ በተሳካ ሁኔታ ተረጋግጧል!</b>\n\n<blockquote>• <b>Status / ሁኔታ:</b> Verified Resident / የተረጋገጠ ነዋሪ${verifiedNameLine}\n• <b>ID / መለያ:</b> <code>${escapeHtml(maskedFan)}</code></blockquote>`
-      );
-
-      // 4. Generate display code and finalize profile
-      const { data: codeRow } = await supabaseAdmin.rpc('generate_display_code');
-      const displayCode: string = codeRow || `RM${Date.now()}`;
-
-      const updatedProfile = await updateProfile(chatId, {
-        kyc_doc_path: null, // ZERO STORAGE: Free tier database safe (no images stored)
-        kyc_status: 'verified',
-        status: 'paused',
-        onboarding_step: 'pending_approval',
-        display_code: displayCode,
-        telegram_username: telegramUsername || null,
-        full_name: verifyResult.fullName || undefined,
-      });
-
-      if (!updatedProfile) {
-        await sendMessage(
-          chatId,
-          `<b>Could Not Save Profile / መረጃውን ማስቀመጥ አልተቻለም</b>\n\n<blockquote>Please try again later or contact the coordinator.\nእባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ ወይም አስተዳዳሪውን ያነጋግሩ።</blockquote>`
-        );
-        return true;
-      }
-
-      // 5. Enforce 100 ETB 3-Month Membership Pass before public channel broadcast (Invariant 7 & 8)
-      const memStatus = await getUserMembershipStatus(chatId);
-      const channels = await getManagedChannels();
-      const activeCh = channels.find((c) => c.is_active);
-      const rawChRef = String(activeCh?.channel_username || activeCh?.channel_id || process.env.TELEGRAM_CHANNEL_ID || '@roommate_addis').trim();
-      const chUrl = rawChRef.startsWith('-100')
-        ? `https://t.me/c/${rawChRef.slice(4)}`
-        : /^-\d+$/.test(rawChRef)
-        ? ''
-        : `https://t.me/${rawChRef.replace(/^@/, '')}`;
-
-      if (!memStatus.isActive) {
-        const currentSess = getSession(chatId);
-        await saveSession({
-          telegram_id: chatId,
-          step: 'idle',
-          draft_data: {
-            ...(currentSess.draft_data || {}),
-            membership_purpose: 'post_channel',
-            membership_metadata: { ...updatedProfile, display_code: displayCode },
-          },
-          updated_at: new Date().toISOString(),
-        }, true);
-
-        await sendMessage(
-          chatId,
-          `<b>Fayda ID Verified! / የፋይዳ መታወቂያዎ ተረጋግጧል!</b>\n\n<blockquote>Your profile (<code>#${escapeHtml(displayCode)}</code>) is saved! Activate your <b>3-Month Membership Pass (100 ETB)</b> to submit for channel broadcast or send unlimited roommate connection requests.\n\nመረጃዎ (<code>#${escapeHtml(displayCode)}</code>) ተመዝግቧል! ወደ ቻናሉ ለመለጠፍ እና የግንኙነት ጥያቄዎችን ለመላክ የ<b>3 ወር አባልነት (100 ETB)</b> ያግብሩ።</blockquote>`,
-          {
-            inline_keyboard: [
-              [{ text: 'Activate Pass / አባልነት ክፈት >', callback_data: 'view_membership_pass' }],
-              [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-            ],
-          }
-        );
-        return true;
-      }
-
-      let publishedMsgId: number | null = null;
-      try {
-        publishedMsgId = await publishListingToChannel(updatedProfile);
-        await supabaseAdmin
-          .from('profiles')
-          .update({ status: 'active', onboarding_step: 'completed', channel_message_id: publishedMsgId })
-          .eq('telegram_id', chatId);
-      } catch (publishErr) {
-        console.error('[onboarding] Channel publish failed:', publishErr);
-      }
-
-      // 6. Confirmation message
-      await sendMessage(
-        chatId,
-        `<b>Listing Live / ማስታወቂያዎ ተለጥፏል</b>\n\n<blockquote><b>Listing Overview • Addis Ababa</b>\n• <b>Listing Code / ኮድ:</b> <code>#${escapeHtml(displayCode)}</code>\n• <b>Status / ሁኔታ:</b> <b>${publishedMsgId ? 'Verified & Live / የጸደቀ' : 'Pending Review / በግምገማ ላይ'}</b>\n• <b>Budget / በጀት:</b> <b>${escapeHtml(formatBudgetRangeLabel(updatedProfile.budget_min, updatedProfile.budget_max))}</b>\n• <b>Areas / ሰፈሮች:</b> <b>${(updatedProfile.locations || []).join(', ') || 'Addis Ababa'}</b>\n• <b>Note:</b> "${escapeHtml(updatedProfile.roommate_traits || 'Roommate profile')}"</blockquote>\n\nContacts remain private until mutual match. / ሁለታችሁም እስክትስማሙ ድረስ ስልክና መረጃ ሚስጥራዊ ነው።`,
+        `<b>Profile Saved! / መረጃዎ ተመዝግቧል!</b>\n\n<blockquote>Your profile (<code>#${escapeHtml(displayCode)}</code>) is saved! Activate your <b>3-Month Membership Pass (100 ETB)</b> to submit for channel broadcast or send unlimited roommate connection requests.\n\nመረጃዎ (<code>#${escapeHtml(displayCode)}</code>) ተመዝግቧል! ወደ ቻናሉ ለመለጠፍ እና የግንኙነት ጥያቄዎችን ለመላክ የ<b>3 ወር አባልነት (100 ETB)</b> ያግብሩ።</blockquote>`,
         {
           inline_keyboard: [
-            ...(chUrl ? [[{ text: 'View Channel / በቻናል እይ >', url: chUrl }]] : []),
-            [{ text: 'Find Roommates / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
+            [{ text: 'Activate Pass / አባልነት ክፈት >', callback_data: 'view_membership_pass' }],
             [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
           ],
         }
       );
       return true;
-    } catch (err: any) {
-      console.error('[onboarding] KYC handler error:', err);
-      await sendMessage(
-        chatId,
-        `<b>Verification Error / የማረጋገጫ ስህተት</b>\n\n<blockquote>Could not process the uploaded file. Please try again with a clear photo of the QR code on the back of your Fayda ID card.\nየተላከውን ሰነድ ማንበብ አልተቻለም። እባክዎ የQR ኮዱ በግልጽ የሚታይበትን የመታወቂያዎን ጀርባ ፎቶ ይላኩ።</blockquote>`
-      );
-      return true;
     }
+
+    let publishedMsgId: number | null = null;
+    try {
+      publishedMsgId = await publishListingToChannel(updatedProfile);
+      await supabaseAdmin
+        .from('profiles')
+        .update({ status: 'active', onboarding_step: 'completed', channel_message_id: publishedMsgId })
+        .eq('telegram_id', chatId);
+    } catch (publishErr) {
+      console.error('[onboarding] Channel publish failed:', publishErr);
+    }
+
+    await sendMessage(
+      chatId,
+      `<b>Listing Live / ማስታወቂያዎ ተለጥፏል</b>\n\n<blockquote><b>Listing Overview • Addis Ababa</b>\n• <b>Listing Code / ኮድ:</b> <code>#${escapeHtml(displayCode)}</code>\n• <b>Status / ሁኔታ:</b> <b>${publishedMsgId ? 'Active & Live / የጸደቀ' : 'Pending Review / በግምገማ ላይ'}</b>\n• <b>Budget / በጀት:</b> <b>${escapeHtml(formatBudgetRangeLabel(updatedProfile.budget_min, updatedProfile.budget_max))}</b>\n• <b>Areas / ሰፈሮች:</b> <b>${(updatedProfile.locations || []).join(', ') || 'Addis Ababa'}</b>\n• <b>Note:</b> "${escapeHtml(updatedProfile.roommate_traits || 'Roommate profile')}"</blockquote>\n\nContacts remain private until mutual match. / ሁለታችሁም እስክትስማሙ ድረስ ስልክና መረጃ ሚስጥራዊ ነው።`,
+      {
+        inline_keyboard: [
+          ...(chUrl ? [[{ text: 'View Channel / በቻናል እይ >', url: chUrl }]] : []),
+          [{ text: 'Find Roommates / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
+          [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+        ],
+      }
+    );
+    return true;
   }
 
   // Not handled by onboarding
@@ -898,9 +743,6 @@ async function resumeOnboardingStep(chatId: number, step: OnboardingStep) {
       break;
     case 'phone':
       await sendPhoneStep(chatId);
-      break;
-    case 'kyc':
-      await sendKycStep(chatId);
       break;
     default:
       break;

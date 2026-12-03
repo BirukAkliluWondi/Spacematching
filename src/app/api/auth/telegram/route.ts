@@ -22,7 +22,7 @@ export async function POST(request: Request) {
     const [{ data: existingUser, error: existingErr }, adminIds] = await Promise.all([
       supabaseAdmin
         .from('users')
-        .select('id, role, fayda_status, first_name, last_name')
+        .select('id, role, first_name, last_name')
         .eq('telegram_id', user.id)
         .maybeSingle(),
       getAdminTelegramIds(),
@@ -36,12 +36,11 @@ export async function POST(request: Request) {
     }
 
     const isConfiguredAdmin = adminIds.includes(user.id) || existingUser?.role === 'admin';
-    const isFaydaVerified = existingUser?.fayda_status === 'verified';
 
     const upsertPayload: Record<string, any> = {
       telegram_id: user.id,
-      first_name: isFaydaVerified && existingUser?.first_name ? existingUser.first_name : user.first_name,
-      last_name: isFaydaVerified && existingUser?.last_name ? existingUser.last_name : (user.last_name || null),
+      first_name: user.first_name,
+      last_name: user.last_name || null,
       username: user.username || null,
       updated_at: new Date().toISOString(),
     };
@@ -54,7 +53,7 @@ export async function POST(request: Request) {
     const { data: dbUser, error: dbError } = await supabaseAdmin
       .from('users')
       .upsert(upsertPayload, { onConflict: 'telegram_id' })
-      .select('id, telegram_id, first_name, last_name, username, phone_number, role, fayda_document_url, fayda_status, created_at')
+      .select('id, telegram_id, first_name, last_name, username, phone_number, role, created_at')
       .single();
 
     if (dbError) {

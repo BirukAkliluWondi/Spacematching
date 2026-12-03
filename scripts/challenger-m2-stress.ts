@@ -47,10 +47,6 @@ import {
   createTelegramPhotoUpdate,
   dispatchWebhookUpdate,
 } from './helpers/test-harness';
-import {
-  generateAuthenticFaydaQrBuffer,
-  generateCorruptedQrBuffer,
-} from './helpers/synthetic-fayda';
 import { getSession, saveSession, clearSession } from '../src/lib/bot-session-store';
 
 interface StressResult {
@@ -362,7 +358,7 @@ async function main() {
   console.log('\n▶ [Challenge 3] Testing Channel Deep Link /start req_<CODE> Profile Preservation...');
 
   await runTest(
-    'C3.1: Returning unverified user with profile preserves all fields and routes to Fayda, skipping Steps 1-8',
+    'C3.1: Returning user with profile preserves all fields and proceeds without Fayda gating, skipping Steps 1-8',
     async () => {
       const chatId = 93001;
       await clearSession(chatId);
@@ -382,8 +378,6 @@ async function main() {
         preferred_gender: 'Male',
         locations: ['Bole', 'Kazanchis'],
         roommate_traits: 'Quiet professional, non-smoker',
-        kyc_status: 'unverified',
-        fayda_status: 'unverified',
         status: 'active',
         onboarding_step: 'completed',
       });
@@ -396,20 +390,12 @@ async function main() {
       const calls = getCapturedTelegramCalls();
       const promptTexts = calls.map((c) => c.payload?.text || '').join('\n');
 
-      // EMPIRICAL ASSERTION: Must NOT restart onboarding from Step 1
+      // EMPIRICAL ASSERTION: Must NOT restart onboarding from Step 1 or gate on Fayda
       if (promptTexts.includes('Step 1 / 9') || promptTexts.includes('ዕድሜዎ ስንት ነው?') || promptTexts.includes('How old are you?')) {
         throw new Error('CRITICAL VIOLATION: Returning user profile was wiped; prompted for Step 1 Age!');
       }
-
-      // EMPIRICAL ASSERTION: Since all profile fields (age, gender, religion, job, budget, traits, subcities) exist
-      // but user is unverified, user must be routed directly to Step 9 Fayda Verification!
-      const hasFaydaCard = calls.some((c) =>
-        c.payload?.reply_markup?.inline_keyboard?.some((row: any[]) =>
-          row.some((b: any) => b.callback_data && (b.callback_data === 'dyn_back_to_subs' || b.callback_data.includes('fayda')))
-        ) || (c.payload?.text && (c.payload.text.includes('Fayda') || c.payload.text.includes('ፋይዳ')))
-      );
-      if (!hasFaydaCard) {
-        throw new Error('Expected returning user to route directly to Fayda card, but Fayda card not found in calls');
+      if (promptTexts.includes('Fayda') || promptTexts.includes('ፋይዳ')) {
+        throw new Error('CRITICAL VIOLATION: Legacy Fayda gate was triggered!');
       }
 
       // Check session draft
@@ -418,7 +404,7 @@ async function main() {
       if (session.draft_data.job !== 'Accountant') throw new Error(`Job lost: expected Accountant, got ${session.draft_data.job}`);
       if (session.draft_data.religion !== 'Muslim') throw new Error(`Religion lost: expected Muslim, got ${session.draft_data.religion}`);
 
-      return 'Returning user profile fields 100% preserved; user gated directly to Fayda verification without re-prompting';
+      return 'Returning user profile fields 100% preserved and routed without Fayda gating';
     }
   );
 
@@ -447,130 +433,6 @@ async function main() {
       }
 
       return 'Brand new user cleanly routed to Step 1 Age with target context locked in session';
-    }
-  );
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CHALLENGE 4: Dead-End State Resolution: awaiting_seeker_fayda_upload
-  // ═══════════════════════════════════════════════════════════════════════════
-  console.log('\n▶ [Challenge 4] Testing awaiting_seeker_fayda_upload Dead-End Resolution...');
-
-  await runTest(
-    'C4.1: Plain text message at awaiting_seeker_fayda_upload re-prompts for photo instead of dead-ending',
-    async () => {
-      const chatId = 94001;
-      await clearSession(chatId);
-
-      await saveSession({
-        telegram_id: chatId,
-        step: 'awaiting_seeker_fayda_upload',
-        draft_data: {
-          age: 24,
-          gender: 'Female',
-          fayda_status: 'unverified',
-        },
-        updated_at: new Date().toISOString(),
-      }, true);
-
-      clearCapturedTelegramCalls();
-      const textUpdate = createTelegramMessageUpdate(chatId, 'Hello, how do I verify my Fayda?');
-      const res = await dispatchWebhookUpdate(textUpdate);
-      if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-
-      const calls = getCapturedTelegramCalls();
-      if (calls.length === 0) {
-        throw new Error('CRITICAL VIOLATION: Bot had zero response to text message at awaiting_seeker_fayda_upload (Dead End)!');
-      }
-
-      const promptTexts = calls.map((c) => c.payload?.text || '').join('\n');
-      const isFaydaPrompt = promptTexts.includes('ፋይዳ') || promptTexts.includes('Fayda') || promptTexts.includes('National ID');
-      if (!isFaydaPrompt) {
-        throw new Error('Expected prompt to guide user towards Fayda National ID photo upload');
-      }
-
-      return 'Handled text message cleanly by re-prompting Fayda photo gate without dead-ending';
-    }
-  );
-
-  await runTest(
-    'C4.2: Authentic Fayda QR photo upload at awaiting_seeker_fayda_upload verifies user cleanly',
-    async () => {
-      const chatId = 94002;
-      await clearSession(chatId);
-
-      const fixture = await generateAuthenticFaydaQrBuffer({
-        fullName: 'Rahel Tadesse',
-        fan: '8839201948201942',
-        gender: 'F',
-      });
-      registerMockTelegramPhoto('c4_authentic_photo', fixture.pngBuffer);
-
-      await saveSession({
-        telegram_id: chatId,
-        step: 'awaiting_seeker_fayda_upload',
-        draft_data: {
-          age: 22,
-          gender: 'Female',
-          fayda_status: 'unverified',
-          card_msg_id: 12345,
-        },
-        updated_at: new Date().toISOString(),
-      }, true);
-
-      clearCapturedTelegramCalls();
-      const photoUpdate = createTelegramPhotoUpdate(chatId, 'c4_authentic_photo');
-      const res = await dispatchWebhookUpdate(photoUpdate);
-      if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-
-      // Verify session updated
-      const session = getSession(chatId);
-      if (session.draft_data.fayda_status !== 'verified') {
-        throw new Error(`Expected fayda_status === 'verified', got ${session.draft_data.fayda_status}`);
-      }
-      if (session.draft_data.fayda_number !== '8839201948201942') {
-        throw new Error(`Expected FAN 8839201948201942, got ${session.draft_data.fayda_number}`);
-      }
-
-      return 'Successfully decoded authentic Fayda QR, verified RS256 signature, and updated session to verified';
-    }
-  );
-
-  await runTest(
-    'C4.3: Corrupted photo at awaiting_seeker_fayda_upload responds with clear error guidance without dead-ending',
-    async () => {
-      const chatId = 94003;
-      await clearSession(chatId);
-
-      const noiseBuffer = await generateCorruptedQrBuffer('corrupt_seeker_photo');
-      registerMockTelegramPhoto('c4_corrupt_photo', noiseBuffer);
-
-      await saveSession({
-        telegram_id: chatId,
-        step: 'awaiting_seeker_fayda_upload',
-        draft_data: {
-          age: 23,
-          gender: 'Male',
-          fayda_status: 'unverified',
-          card_msg_id: 12346,
-        },
-        updated_at: new Date().toISOString(),
-      }, true);
-
-      clearCapturedTelegramCalls();
-      const photoUpdate = createTelegramPhotoUpdate(chatId, 'c4_corrupt_photo');
-      const res = await dispatchWebhookUpdate(photoUpdate);
-      if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-
-      const calls = getCapturedTelegramCalls();
-      if (calls.length === 0) throw new Error('Dead end: no response sent to corrupted photo');
-
-      const promptTexts = calls.map((c) => c.payload?.text || '').join('\n');
-      const hasErrorGuidance = promptTexts.includes('QR') || promptTexts.includes('ፎቶ') || promptTexts.includes('clear photo');
-      if (!hasErrorGuidance) {
-        throw new Error('Expected guidance message explaining unreadable QR');
-      }
-
-      return 'Handled corrupted photo gracefully with recovery prompt; zero crash or dead-end';
     }
   );
 

@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     const [userRes, spaceRes, existingOrderRes, membershipStatus] = await Promise.all([
       supabaseAdmin
         .from('users')
-        .select('id, telegram_id, fayda_status')
+        .select('id, telegram_id')
         .eq('telegram_id', telegram_id)
         .maybeSingle(),
       supabaseAdmin
@@ -78,17 +78,6 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: 'User record not found. Please send /start in @Spacematchaddis_bot first.' },
         { status: 404 }
-      );
-    }
-
-    // Enforce Fayda Verification
-    if (user.fayda_status !== 'verified') {
-      return NextResponse.json(
-        {
-          error: 'FAYDA_VERIFICATION_REQUIRED',
-          message: 'Fayda National ID verification is required before unlocking space contacts.',
-        },
-        { status: 403 }
       );
     }
 

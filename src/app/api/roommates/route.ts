@@ -16,7 +16,7 @@ export async function GET(request: Request) {
       async () => {
         const { data: dbSeekers, error: rmErr } = await supabaseAdmin
           .from('roommate_profiles')
-          .select('*, users(fayda_status)')
+          .select('*')
           .eq('status', 'approved')
           .order('created_at', { ascending: false })
           .limit(200);
@@ -56,7 +56,6 @@ export async function GET(request: Request) {
             preferred_gender: s.preferred_gender,
             budget_max: Number(s.budget_max || 0),
             lifestyle_bio: s.lifestyle_bio || '',
-            fayda_status: s.users?.fayda_status || 'unverified',
             unlock_fee: 100,
             created_at: s.created_at,
           };

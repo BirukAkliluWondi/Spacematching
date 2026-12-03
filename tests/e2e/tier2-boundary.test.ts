@@ -31,10 +31,8 @@ import {
   dispatchAuthTelegram,
   dispatchOrdersCreate,
   dispatchOrdersVerify,
-  dispatchVerifyFaydaQr,
   TestExecutionCollector,
 } from '../../scripts/helpers/test-harness';
-import { generateCorruptedQrBuffer } from '../../scripts/helpers/synthetic-fayda';
 import { parseBudgetRangeInput } from '../../src/lib/telegram';
 
 export async function runTier2Tests(collector: TestExecutionCollector): Promise<void> {
@@ -340,42 +338,6 @@ export async function runTier2Tests(collector: TestExecutionCollector): Promise<
     };
     const res = await dispatchWebhookUpdate(update);
     if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-  });
-
-  await executeTest('Invalid Media Boundaries', 'Corrupted noise buffer uploaded as Fayda photo is rejected with QR guidance', async () => {
-    const chatId = 20042;
-    const corruptedBuffer = await generateCorruptedQrBuffer('corrupted_bytes');
-    registerMockTelegramPhoto('corrupted_file_001', corruptedBuffer);
-
-    await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-    clearCapturedTelegramCalls();
-
-    const photoUpdate = createTelegramPhotoUpdate(chatId, 'corrupted_file_001');
-    const res = await dispatchWebhookUpdate(photoUpdate);
-    if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-  });
-
-  await executeTest('Invalid Media Boundaries', 'Blank image with no QR barcode is rejected with NO_QR_FOUND guidance', async () => {
-    const chatId = 20043;
-    const blankBuffer = await generateCorruptedQrBuffer('blank_image');
-    registerMockTelegramPhoto('blank_file_001', blankBuffer);
-
-    await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-    clearCapturedTelegramCalls();
-
-    const photoUpdate = createTelegramPhotoUpdate(chatId, 'blank_file_001');
-    const res = await dispatchWebhookUpdate(photoUpdate);
-    if (res.status !== 200) throw new Error(`Expected HTTP 200, got ${res.status}`);
-  });
-
-  await executeTest('Invalid Media Boundaries', 'POST /api/user/verify-fayda-qr rejects non-Fayda plain text payload', async () => {
-    const res = await dispatchVerifyFaydaQr({
-      telegram_id: 20044,
-      qr_data: 'This is definitely not a Fayda QR payload string',
-    });
-    if (res.status !== 400 || res.body?.success !== false) {
-      throw new Error(`Expected HTTP 400 failure, got ${res.status}`);
-    }
   });
 
   // ═══════════════════════════════════════════════════════════════════════════

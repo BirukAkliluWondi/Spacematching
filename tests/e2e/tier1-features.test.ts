@@ -36,17 +36,8 @@ import {
   dispatchAuthTelegram,
   dispatchOrdersCreate,
   dispatchOrdersVerify,
-  dispatchFaydaUploadUrl,
-  dispatchVerifyFaydaQr,
   TestExecutionCollector,
 } from '../../scripts/helpers/test-harness';
-import {
-  generateAuthenticFaydaQrBuffer,
-  generateNonFaydaQrBuffer,
-  generateTamperedFaydaQrBuffer,
-  generateCorruptedQrBuffer,
-  createAuthenticFaydaPayload,
-} from '../../scripts/helpers/synthetic-fayda';
 import { extractTransactionReference } from '../../src/lib/verify-et';
 import { parseBudgetRangeInput } from '../../src/lib/telegram';
 
@@ -421,81 +412,22 @@ export async function runTier1Tests(collector: TestExecutionCollector): Promise<
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 7. Fayda Photo Verification & Cryptographic Engine
+  // 7. Retired Legacy Fayda Entrypoints Redirect Cleanly
   // ═══════════════════════════════════════════════════════════════════════════
 
-  await executeTest('Fayda Photo Verification', '/fayda standalone command displays Fayda gate card', async () => {
+  await executeTest('Legacy Redirects', '/fayda and verify_fayda redirect cleanly to Main Menu without gating', async () => {
     const chatId = 10060;
     const update = createTelegramMessageUpdate(chatId, '/fayda');
     const res = await dispatchWebhookUpdate(update);
     if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
     const calls = getCapturedTelegramCalls();
-    const hasFaydaText = calls.some((c) =>
-      c.payload?.text && (c.payload.text.includes('Fayda') || c.payload.text.includes('ፋይዳ'))
+    const hasMainMenuText = calls.some((c) =>
+      c.payload?.text && (c.payload.text.includes('SpaceMatch') || c.payload.text.includes('ስፔስማች'))
     );
-    if (!hasFaydaText) throw new Error('Expected Fayda prompt in response');
-  });
-
-  await executeTest('Fayda Photo Verification', 'Authentic synthetic Fayda QR is verified via offline API', async () => {
-    const authPayload = createAuthenticFaydaPayload({
-      fullName: 'Abebe Bikila',
-      fan: '4829104728193841',
-      gender: 'M',
-    });
-    const res = await dispatchVerifyFaydaQr({
-      telegram_id: 10061,
-      qr_data: authPayload.fullPayload,
-    });
-    if (res.status !== 200 || !res.body?.success) {
-      throw new Error(`Expected success verification, got status ${res.status}: ${JSON.stringify(res.body)}`);
-    }
-    if (res.body.fayda_number !== '4829104728193841') {
-      throw new Error(`Expected FAN 4829104728193841, got ${res.body.fayda_number}`);
-    }
-  });
-
-  await executeTest('Fayda Photo Verification', 'Telegram photo upload with authentic synthetic Fayda QR verifies user', async () => {
-    const chatId = 10062;
-    const authFixture = await generateAuthenticFaydaQrBuffer({
-      fullName: 'Tsehay Gemechu',
-      fan: '6140987654321098',
-      gender: 'F',
-    });
-    registerMockTelegramPhoto('fayda_auth_file_001', authFixture.pngBuffer);
-
-    // Place session in awaiting_standalone_fayda_fan
-    await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-    clearCapturedTelegramCalls();
-
-    const photoUpdate = createTelegramPhotoUpdate(chatId, 'fayda_auth_file_001');
-    const res = await dispatchWebhookUpdate(photoUpdate);
-    if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
-  });
-
-  await executeTest('Fayda Photo Verification', 'Non-Fayda QR photo upload triggers rejection guidance', async () => {
-    const chatId = 10063;
-    const nonFixture = await generateNonFaydaQrBuffer('https://example.com/some_random_page');
-    registerMockTelegramPhoto('fayda_non_file_001', nonFixture.pngBuffer);
-
-    await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-    clearCapturedTelegramCalls();
-
-    const photoUpdate = createTelegramPhotoUpdate(chatId, 'fayda_non_file_001');
-    const res = await dispatchWebhookUpdate(photoUpdate);
-    if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
-  });
-
-  await executeTest('Fayda Photo Verification', 'Tampered signature photo upload fails cryptographic verification', async () => {
-    const chatId = 10064;
-    const tamperedFixture = await generateTamperedFaydaQrBuffer();
-    registerMockTelegramPhoto('fayda_tampered_file_001', tamperedFixture.pngBuffer);
-
-    await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-    clearCapturedTelegramCalls();
-
-    const photoUpdate = createTelegramPhotoUpdate(chatId, 'fayda_tampered_file_001');
-    const res = await dispatchWebhookUpdate(photoUpdate);
-    if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
+    const hasFaydaGate = calls.some((c) =>
+      c.payload?.text && (c.payload.text.includes('Verification Required') || c.payload.text.includes('Upload Fayda'))
+    );
+    if (!hasMainMenuText || hasFaydaGate) throw new Error('Expected /fayda to redirect cleanly to Main Menu');
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -649,14 +581,6 @@ export async function runTier1Tests(collector: TestExecutionCollector): Promise<
     // In test environment without live Supabase DB writes, validates HMAC (200 or 500 DB error)
     if (res.status === 401) {
       throw new Error('Valid HMAC signature was incorrectly rejected with 401');
-    }
-  });
-
-  await executeTest('Admin & Auth Endpoints', 'POST /api/user/fayda-upload-url enforces HTTP 410 zero-storage policy', async () => {
-    const res = await dispatchFaydaUploadUrl({ telegram_id: 10080 });
-    // Returns 410 (zero storage) or 404 (user record not found)
-    if (![410, 404].includes(res.status)) {
-      throw new Error(`Expected 410 Gone or 404, got ${res.status}`);
     }
   });
 

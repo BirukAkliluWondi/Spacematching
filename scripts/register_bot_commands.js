@@ -12,7 +12,7 @@ async function main() {
     { command: 'start', description: '👥 Roommate Matching & Main Menu' },
     { command: 'seeker', description: '👥 Post Roommate Seeker Profile' },
     { command: 'post', description: '🏠 List Space / Room for Rent' },
-    { command: 'verify', description: '🛡️ Verify Fayda National ID' },
+    { command: 'verify', description: '💳 Verify 3-Month Pass Payment' },
     { command: 'myorders', description: '📂 View My Unlocked Contact Details' },
     { command: 'match', description: '🎯 Search Roommates & Rooms by Sub-city' },
     { command: 'support', description: '💬 Contact Admin Support' },

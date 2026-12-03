@@ -802,6 +802,7 @@ export function formatRoommatePost(profile: Profile | Record<string, any>): stri
 <b>#${cleanCode}</b> · <b>SpaceMatch Addis</b>
 
 <b>ROOMMATE BEFORE ROOM</b>
+
 <b>LOOKING FOR A ROOM · ${escapeHtml(locationDisplay)}</b>
 Budget: ${escapeHtml(budgetDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
 
@@ -939,6 +940,7 @@ export function formatSpacePost(space: Record<string, any>): string {
 <b>#${cleanCode}</b> · <b>SpaceMatch Addis</b>
 
 <b>ROOMMATE BEFORE ROOM</b>
+
 <b>ROOM AVAILABLE · ${escapeHtml(locationDisplay)}</b>
 Rent: ${escapeHtml(rentDisplay)} · Move in: ${escapeHtml(moveInDisplay)}
 

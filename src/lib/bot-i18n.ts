@@ -35,11 +35,10 @@ export const I18N_BILINGUAL = {
 
   // Main Menu
   welcomeTitle: '<b>SpaceMatch Addis / ስፔስማች አዲስ</b>',
-  welcomeSub: 'Verified roommate matching network in Addis Ababa. / የተረጋገጡ የቤት አጋሮችን በአዲስ አበባ የሚያገኙበት መድረክ።',
+  welcomeSub: 'Roommate matching network in Addis Ababa. / በአዲስ አበባ የቤት አጋሮችን የሚያገኙበት መድረክ።',
   btnSearchRoommate: 'Search / የቤት አጋር ፈልግ',
   btnPostChannel: 'Post Profile / መረጃዬን ልለጥፍ',
   btnPostSpace: 'Post Space / ክፍል አለኝ',
-  btnVerifyFayda: 'Verify Fayda / ፋይዳ አረጋግጥ',
 
   // Post Profile Branch Selection
   postBranchTitle: '<b>Post Profile / መረጃ መለጠፊያ</b>',
@@ -82,10 +81,6 @@ export const I18N_BILINGUAL = {
   stepLocations: '<b>Preferred Sub-city / ተመራጭ ክፍለ ከተማ:</b>',
   btnSelectAll: 'Select All / ሁሉንም ምረጥ >',
   btnAllSelected: '✅ All Selected / ሁሉም ተመርጧል',
-
-  stepFayda: '<b>Upload Fayda ID Photo / የፋይዳ ፎቶ ይላኩ:</b>\n\n<blockquote>Upload a clear photo of the back of your Fayda card showing the QR code.\nየQR ኮዱ የሚታይበትን የመታወቂያዎን ጀርባ ፎቶ ይላኩ።</blockquote>',
-  btnScanQr: 'Send Fayda Photo / የፋይዳ ፎቶ ላክ',
-  errFayda: '<b>Photo Upload Required / የፎቶ ማስረጃ ያስፈልጋል</b>\n\n<blockquote>Upload a clear photo of your Fayda card showing the QR code.\nየQR ኮዱ የሚታይበትን የመታወቂያዎን ጀርባ ፎቶ ይላኩ።</blockquote>',
 
   // Space Owner Questionnaire Steps
   spaceStepType: '<b>Space Type / የክፍል አይነት:</b> (e.g. Master Bedroom)',

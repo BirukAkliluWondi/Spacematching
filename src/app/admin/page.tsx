@@ -40,12 +40,6 @@ interface AdminUser {
  username?: string | null;
  phone_number?: string | null;
  gender?: string | null;
- fayda_id_number?: string | null;
- fayda_status: 'verified' | 'pending' | 'unverified';
- fayda_verified_at?: string | null;
- fayda_dob?: string | null;
- fayda_metadata?: any;
- verification_method?: string;
  role: string;
  display_code?: string | null;
  profile_status?: string | null;
@@ -68,11 +62,11 @@ export default function AdminPage() {
  const [authError, setAuthError] = useState<string | null>(null);
  const [authenticating, setAuthenticating] = useState(false);
 
- // Fayda & Users search state
+ // Users directory search state
  const [usersList, setUsersList] = useState<AdminUser[]>([]);
  const [loadingUsers, setLoadingUsers] = useState(false);
  const [userSearchQuery, setUserSearchQuery] = useState('');
- const [userFilter, setUserFilter] = useState<'all' | 'verified' | 'pending' | 'unverified'>('all');
+ const [userFilter, setUserFilter] = useState<'all' | 'active_profile' | 'phone_verified'>('all');
 
  const getAdminHeaders = (extra?: Record<string, string>): Record<string, string> => {
    const tgInit = typeof window !== 'undefined' ? (window as any).Telegram?.WebApp?.initData : '';
@@ -485,9 +479,8 @@ export default function AdminPage() {
  };
 
  const filteredUsers = usersList.filter((u) => {
- if (userFilter === 'verified') return u.fayda_status === 'verified';
- if (userFilter === 'pending') return u.fayda_status === 'pending';
- if (userFilter === 'unverified') return u.fayda_status === 'unverified';
+ if (userFilter === 'active_profile') return u.profile_status === 'active';
+ if (userFilter === 'phone_verified') return Boolean(u.phone_number);
  return true;
  });
 
@@ -680,7 +673,7 @@ export default function AdminPage() {
  : 'border-transparent text-slate-400 hover:text-slate-200'
  }`}
  >
- Fayda & Users Directory
+ Users Directory
  </button>
  <button
  onClick={() => setActiveTab('ai')}
@@ -860,22 +853,22 @@ export default function AdminPage() {
  </div>
  )}
 
- {/* TAB 3: FAYDA & USERS SEARCH DIRECTORY */}
+ {/* TAB 3: USERS DIRECTORY */}
  {activeTab === 'users' && (
  <div className="space-y-5">
  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
  <div>
  <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
- <span></span> Fayda Residents & Identity Search
+ Users Directory &amp; Resident Search
  </h2>
  <p className="text-xs text-slate-400 mt-0.5">
- Search registered residents by name, username, or 16-digit Fayda FAN to view complete KYC & demographic records.
+ Search registered residents by name, @username, phone number, or listing code.
  </p>
  </div>
 
  {/* Status Filter Chips */}
  <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
- {(['all', 'verified', 'pending', 'unverified'] as const).map((f) => (
+ {(['all', 'active_profile', 'phone_verified'] as const).map((f) => (
  <button
  key={f}
  onClick={() => setUserFilter(f)}
@@ -885,7 +878,7 @@ export default function AdminPage() {
  : 'text-slate-400 hover:text-slate-200'
  }`}
  >
- {f === 'all' ? 'All Residents' : f === 'verified' ? 'Verified' : f === 'pending' ? 'Pending' : 'Unverified'}
+ {f === 'all' ? 'All Residents' : f === 'active_profile' ? 'Active Profiles' : 'Phone Verified'}
  </button>
  ))}
  </div>
@@ -904,7 +897,7 @@ export default function AdminPage() {
  type="text"
  value={userSearchQuery}
  onChange={(e) => setUserSearchQuery(e.target.value)}
- placeholder=" Search resident by name (e.g. Tsehay, Biruk), @username, or Fayda FAN..."
+ placeholder="Search resident by name (e.g. Tsehay, Biruk), @username, phone, or code..."
  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
  />
  {userSearchQuery && (
@@ -941,8 +934,8 @@ export default function AdminPage() {
  ) : (
  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
  {filteredUsers.map((u) => {
- const isVerified = u.fayda_status === 'verified';
- const isPending = u.fayda_status === 'pending';
+ const hasActiveProfile = u.profile_status === 'active';
+ const hasPhone = Boolean(u.phone_number);
 
  return (
  <div
@@ -957,19 +950,14 @@ export default function AdminPage() {
  <h3 className="font-bold text-slate-100 text-sm">
  {u.full_name}
  </h3>
- {isVerified && (
+ {hasActiveProfile && (
  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
- Fayda Verified
+ Active Profile
  </span>
  )}
- {isPending && (
- <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
- ⏳ Pending
- </span>
- )}
- {!isVerified && !isPending && (
- <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-400">
- Unverified
+ {!hasActiveProfile && hasPhone && (
+ <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+ Phone Verified
  </span>
  )}
  </div>
@@ -999,48 +987,28 @@ export default function AdminPage() {
  </span>
  </div>
 
- {/* Fayda Details Box */}
+ {/* Resident Profile Summary */}
  <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl p-3 text-xs space-y-1.5">
  <div className="flex items-center justify-between">
- <span className="text-slate-400">Fayda FAN (16-Digit):</span>
- <span className="font-mono font-bold text-slate-200 select-all">
- {u.fayda_id_number || 'None on file'}
+ <span className="text-slate-400">Telegram ID:</span>
+ <span className="font-mono text-slate-200 select-all">
+ {u.telegram_id}
  </span>
  </div>
 
  <div className="flex items-center justify-between">
- <span className="text-slate-400">Date of Birth:</span>
- <span className="text-slate-300 font-mono">
- {u.fayda_dob || 'Not captured / Pre-V4'}
- </span>
- </div>
-
- <div className="flex items-center justify-between">
- <span className="text-slate-400">Official Gender:</span>
+ <span className="text-slate-400">Gender:</span>
  <span className="text-slate-300">
  {u.gender || 'Not specified'}
  </span>
  </div>
 
  <div className="flex items-center justify-between">
- <span className="text-slate-400">Verification Method:</span>
+ <span className="text-slate-400">Profile Status:</span>
  <span className="text-slate-300 text-[11px]">
- {u.verification_method || (isVerified ? 'Fayda Verified' : 'N/A')}
+ {u.profile_status || 'Registered'}
  </span>
  </div>
-
- {u.fayda_verified_at && (
- <div className="flex items-center justify-between">
- <span className="text-slate-400">Verified On:</span>
- <span className="text-slate-400 text-[11px]">
- {new Date(u.fayda_verified_at).toLocaleDateString('en-US', {
- month: 'short',
- day: 'numeric',
- year: 'numeric',
- })}
- </span>
- </div>
- )}
  </div>
 
  {/* Contact & Preference Metadata */}

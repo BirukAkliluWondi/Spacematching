@@ -178,7 +178,7 @@ export interface RoommateProfileDraft {
   lifestyle_bio: string;
   preferred_roommate?: string;
   house_rules?: string;
-  fayda_status: 'unverified' | 'pending' | 'verified' | 'rejected';
+  fayda_status?: 'unverified' | 'pending' | 'verified' | 'rejected';
   fayda_document_url?: string | null;
   unlock_fee: number;
   channel_message_id?: number | null;

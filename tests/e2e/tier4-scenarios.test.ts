@@ -28,11 +28,6 @@ import {
   dispatchOrdersVerify,
   TestExecutionCollector,
 } from '../../scripts/helpers/test-harness';
-import {
-  generateAuthenticFaydaQrBuffer,
-  generateNonFaydaQrBuffer,
-  generateCorruptedQrBuffer,
-} from '../../scripts/helpers/synthetic-fayda';
 import { getSession, saveSession, clearSession } from '../../src/lib/bot-session-store';
 
 export async function runTier4Tests(collector: TestExecutionCollector): Promise<void> {
@@ -122,22 +117,10 @@ export async function runTier4Tests(collector: TestExecutionCollector): Promise<
       res = await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, 'Quiet, tidy, non-smoker, early bird'));
       if (res.status !== 200) throw new Error('Failed at Step 10 (Traits)');
 
-      // Step 11: Subcity Toggle & Proceed
+      // Step 11: Subcity Toggle & Proceed (no Fayda upload gate)
       await dispatchWebhookUpdate(createTelegramCallbackUpdate(chatId, 'dyn_sub_toggle:Bole'));
       res = await dispatchWebhookUpdate(createTelegramCallbackUpdate(chatId, 'dyn_sub_proceed'));
       if (res.status !== 200) throw new Error('Failed at Step 11 (Subcity Proceed)');
-
-      // Step 12: Fayda Document Photo Upload
-      const faydaFixture = await generateAuthenticFaydaQrBuffer({
-        fullName: 'Rahel Tadesse',
-        fan: '5529104728193849',
-        gender: 'F',
-      });
-      registerMockTelegramPhoto('j1_fayda_photo', faydaFixture.pngBuffer);
-
-      clearCapturedTelegramCalls();
-      res = await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 'j1_fayda_photo'));
-      if (res.status !== 200) throw new Error('Failed at Step 12 (Fayda Photo Upload)');
     }
   );
 
@@ -209,76 +192,19 @@ export async function runTier4Tests(collector: TestExecutionCollector): Promise<
 
   await executeTest(
     'User Journey 3: Channel Deep Link to Escrow',
-    'Deep link applicant enters bot, gates through Fayda, and triggers connection',
+    'Deep link applicant enters bot and proceeds directly without Fayda gate',
     async () => {
       const chatId = 40003;
       await clearSession(chatId);
 
       // Step 1: Click Channel Post Link
-      let res = await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/start req_SPMARWR482'));
-      if (res.status !== 200) throw new Error('Failed at Step 1 (Channel Deep Link)');
-
-      // Step 2: User completes verification
-      const fixture = await generateAuthenticFaydaQrBuffer({
-        fullName: 'Yonas Berhanu',
-        fan: '8829104728193847',
-        gender: 'M',
-      });
-      registerMockTelegramPhoto('j3_fayda_photo', fixture.pngBuffer);
-
-      await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-      res = await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 'j3_fayda_photo'));
-      if (res.status !== 200) throw new Error('Failed at Step 2 (Fayda Photo Upload)');
-
-      // Step 3: Verified user re-triggers connection
-      const session = getSession(chatId);
-      session.draft_data = { ...session.draft_data, fayda_status: 'verified' };
-      await saveSession(session, true);
-
-      res = await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/start req_SPMARWR482'));
-      if (res.status !== 200) throw new Error('Failed at Step 3 (Deep-Link Review)');
-    }
-  );
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Journey 4: Strict Fayda Photo Verification & Error Recovery Loop
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  await executeTest(
-    'User Journey 4: Fayda Verification & Recovery',
-    'User encounters errors with non-Fayda and blurry photos, then recovers with authentic QR',
-    async () => {
-      const chatId = 40004;
-      await clearSession(chatId);
-
-      // Step 1: User opens Fayda gate
-      await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/fayda'));
-
-      // Step 2: User mistakenly uploads non-Fayda QR (receipt/URL)
-      const nonFaydaFixture = await generateNonFaydaQrBuffer('https://example.com/receipt');
-      registerMockTelegramPhoto('j4_non_fayda', nonFaydaFixture.pngBuffer);
-
-      let res = await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 'j4_non_fayda'));
-      if (res.status !== 200) throw new Error('Failed at Step 2 (Non-Fayda Upload)');
-
-      // Step 3: User uploads blurry/corrupted noise image
-      const noiseBuffer = await generateCorruptedQrBuffer('corrupted_bytes');
-      registerMockTelegramPhoto('j4_blurry_photo', noiseBuffer);
-
-      res = await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 'j4_blurry_photo'));
-      if (res.status !== 200) throw new Error('Failed at Step 3 (Corrupted Photo Upload)');
-
-      // Step 4: User recovers by uploading authentic sharp Fayda card photo
-      const authenticFixture = await generateAuthenticFaydaQrBuffer({
-        fullName: 'Senait Desta',
-        fan: '9929104728193843',
-        gender: 'F',
-      });
-      registerMockTelegramPhoto('j4_authentic_photo', authenticFixture.pngBuffer);
-
       clearCapturedTelegramCalls();
-      res = await dispatchWebhookUpdate(createTelegramPhotoUpdate(chatId, 'j4_authentic_photo'));
-      if (res.status !== 200) throw new Error('Failed at Step 4 (Authentic Recovery Photo)');
+      const res = await dispatchWebhookUpdate(createTelegramMessageUpdate(chatId, '/start req_SPMARWR482'));
+      if (res.status !== 200) throw new Error('Failed at Step 1 (Channel Deep Link)');
+      const promptTexts = getCapturedTelegramCalls().map((c) => c.payload?.text || '').join('\n');
+      if (promptTexts.includes('Fayda') || promptTexts.includes('ፋይዳ')) {
+        throw new Error('Unexpected Fayda gate on channel deep-link');
+      }
     }
   );
 
