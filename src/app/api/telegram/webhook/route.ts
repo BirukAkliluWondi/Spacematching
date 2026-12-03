@@ -3776,6 +3776,7 @@ ${postPreview}
  lifestyle_bio: traitsWithRules,
  unlock_fee: 100,
  status: 'pending_approval',
+ rejection_reason: null,
  created_at: new Date().toISOString(),
  updated_at: new Date().toISOString(),
  });
@@ -4748,12 +4749,12 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  const formatListingStatusBadge = (rawStatus?: string, rawStep?: string) => {
    const s = String(rawStatus || '').toLowerCase();
    const st = String(rawStep || '').toLowerCase();
-   if (st === 'rejected' || s === 'rejected') return { isClosed: true, badge: 'Rejected / ተቀባይነት አላገኘም' };
-   if (['matched', 'closed', 'archived', 'rented'].includes(s)) return { isClosed: true, badge: 'Closed / የተዘጋ' };
+   if (st === 'rejected' || s === 'rejected') return { isClosed: true, isRejected: true, badge: 'Needs Improvement / ማስተካከያ ይፈልጋል' };
+   if (['matched', 'closed', 'archived', 'rented'].includes(s)) return { isClosed: true, isRejected: false, badge: 'Closed / የተዘጋ' };
    if (s === 'paused' || s === 'pending_approval' || st === 'pending_approval' || s === 'draft') {
-     return { isClosed: false, badge: 'Pending Approval / በግምገማ ላይ' };
+     return { isClosed: false, isRejected: false, badge: 'Pending Approval / በግምገማ ላይ' };
    }
-   return { isClosed: false, badge: 'Open / ክፍት' };
+   return { isClosed: false, isRejected: false, badge: 'Open / ክፍት' };
  };
 
  try {
@@ -4769,12 +4770,14 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  if (code.startsWith('MEM_') && !p.channel_message_id) continue;
  count++;
  seenCodes.add(code);
- const { isClosed, badge } = formatListingStatusBadge(p.status, p.onboarding_step);
+ const { isClosed, isRejected, badge } = formatListingStatusBadge(p.status, p.onboarding_step);
  const kindLabel = code.startsWith('SPMARWR') ? 'Space' : 'Roommate';
  text += `<b>${kindLabel} #${escapeHtml(code)}</b> · ${badge}\n• <b>Areas:</b> ${escapeHtml((p.locations || []).join(', ') || 'Addis Ababa')}\n• <b>Budget:</b> ${escapeHtml(formatBudgetRangeLabel(p.budget_min, p.budget_max, 'Flexible'))}\n\n`;
- if (!isClosed) {
- buttons.push([{ text: `Close #${code} / ዝጋ`, callback_data: `user_close_listing:${p.id}` }],
- [{ text: `Delete #${code} / አጥፋ`, callback_data: `user_delete_listing:${code}` }]);
+ if (isRejected && code.length <= 42) {
+   buttons.push([{ text: `Improve & Try Again #${code} / አስተካክል >`, callback_data: `edit_rejected_post:${code}` }]);
+ } else if (!isClosed) {
+   buttons.push([{ text: `Close #${code} / ዝጋ`, callback_data: `user_close_listing:${p.id}` }],
+   [{ text: `Delete #${code} / አጥፋ`, callback_data: `user_delete_listing:${code}` }]);
  }
  }
  }
@@ -4801,12 +4804,15 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  if (!code || seenCodes.has(code)) continue;
  seenCodes.add(code);
  count++;
- const { isClosed, badge } = formatListingStatusBadge(d.status);
+ const { isClosed, isRejected, badge } = formatListingStatusBadge(d.status);
  const kindLabel = d.listing_category === 'space_available' || code.startsWith('SPMARWR') ? 'Space Listing' : 'Seeker Draft';
- text += `<b>${kindLabel} #${escapeHtml(code)}</b> · ${badge}\n• <b>Areas:</b> ${escapeHtml((Array.isArray(d.preferred_subcity) ? d.preferred_subcity : []).join(', ') || 'Addis Ababa')}\n• <b>Budget:</b> ${escapeHtml(formatBudgetRangeLabel(d.budget_min, d.space_share || d.budget_max, 'Flexible'))}\n\n`;
- if (!isClosed) {
- buttons.push([{ text: `Close #${code} / ዝጋ`, callback_data: `user_close_listing:${code}` }],
- [{ text: `Delete #${code} / አጥፋ`, callback_data: `user_delete_listing:${code}` }]);
+ const reasonLine = isRejected && d.rejection_reason ? `• <b>Feedback:</b> ${escapeHtml(String(d.rejection_reason))}\n` : '';
+ text += `<b>${kindLabel} #${escapeHtml(code)}</b> · ${badge}\n• <b>Areas:</b> ${escapeHtml((Array.isArray(d.preferred_subcity) ? d.preferred_subcity : []).join(', ') || 'Addis Ababa')}\n• <b>Budget:</b> ${escapeHtml(formatBudgetRangeLabel(d.budget_min, d.space_share || d.budget_max, 'Flexible'))}\n${reasonLine}\n`;
+ if (isRejected && code.length <= 42) {
+   buttons.push([{ text: `Improve & Try Again #${code} / አስተካክል >`, callback_data: `edit_rejected_post:${code}` }]);
+ } else if (!isClosed) {
+   buttons.push([{ text: `Close #${code} / ዝጋ`, callback_data: `user_close_listing:${code}` }],
+   [{ text: `Delete #${code} / አጥፋ`, callback_data: `user_delete_listing:${code}` }]);
  }
  }
  }
@@ -6456,6 +6462,128 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  return NextResponse.json({ ok: true });
  }
 
+ const ADMIN_QUICK_REJECTION_REASONS: Record<string, string> = {
+   bio: 'Your About Me description is too short or unclear. Please describe your lifestyle, work/study routine, and preferences in more detail.',
+   budget: 'Your monthly budget range looks unclear or unrealistic for your selected areas. Please update your monthly budget in ETB.',
+   details: 'Some profile details (areas, occupation, or house rules) are incomplete or unclear. Please review and update them before resubmitting.',
+   mismatch: 'Some details conflict with each other (such as gender preferences, areas, or bio). Please update them so everything aligns.',
+ };
+
+ const sendSeekerEditMenu = async (
+   chatId: number,
+   draftData: Record<string, any> = {},
+   messageIdToEdit?: number
+ ) => {
+   const feedbackBlock = draftData?.rejection_reason
+     ? `
+
+ <blockquote><b>Admin Feedback / የአድሚን አስተያየት:</b>
+ ${escapeHtml(String(draftData.rejection_reason))}</blockquote>`
+     : '';
+   await sendOrEditCard(
+     chatId,
+     `<b>Edit Profile Details / መረጃ አሻሽል</b>${feedbackBlock}
+
+ <blockquote>Choose which field you want to update:
+ ማስተካከል የሚፈልጉትን መረጃ ይምረጡ:</blockquote>`,
+     [
+       [{ text: 'Age / እድሜ', callback_data: 'dyn_edit_field:age' }],
+       [{ text: 'Gender / ጾታ', callback_data: 'dyn_edit_field:gender' }],
+       [{ text: 'Occupation / ሙያ', callback_data: 'dyn_edit_field:job' }],
+       [{ text: 'Budget / በጀት', callback_data: 'dyn_edit_field:budget' }],
+       [{ text: 'Pref Gender / የአጋር ጾታ', callback_data: 'dyn_edit_field:pref_gender' }],
+       [{ text: 'Habits & About Me / መግለጫ', callback_data: 'dyn_edit_field:traits' }],
+       [{ text: 'House Rules / የቤት ህጎች', callback_data: 'dyn_edit_field:house_rules' }],
+       [{ text: 'Areas / አካባቢዎች', callback_data: 'dyn_edit_field:subcities' }],
+       [{ text: 'Back to Review / ወደ ክለሳ ተመለስ', callback_data: 'dyn_pref_to_next' }],
+     ],
+     messageIdToEdit
+   );
+ };
+
+ const executeAdminListingRejection = async (
+   adminChatId: number,
+   targetCode: string,
+   reasonText: string,
+   messageIdToEdit?: number
+ ) => {
+   const cleanTarget = targetCode.trim().replace(/^#/, '');
+   const cleanReason = reasonText.trim();
+   const existingRejectDraft = await getRoommateDraft(cleanTarget);
+   let userTgId: number | null = existingRejectDraft?.user_telegram_id ? Number(existingRejectDraft.user_telegram_id) : null;
+   try {
+     const { data: p } = await supabaseAdmin
+       .from('profiles')
+       .select('telegram_id')
+       .ilike('display_code', cleanTarget)
+       .maybeSingle();
+     if (!userTgId && p?.telegram_id) userTgId = Number(p.telegram_id);
+   } catch {}
+
+   await supabaseAdmin
+     .from('profiles')
+     .update({ status: 'paused', onboarding_step: 'rejected' })
+     .ilike('display_code', cleanTarget);
+
+   try {
+     if (existingRejectDraft) {
+       await saveRoommateDraft({
+         ...existingRejectDraft,
+         status: 'rejected',
+         rejection_reason: cleanReason,
+         updated_at: new Date().toISOString(),
+       });
+     }
+     await supabaseAdmin
+       .from('pending_roommate_drafts')
+       .update({ status: 'rejected', updated_at: new Date().toISOString() })
+       .ilike('id', cleanTarget);
+     if (userTgId) {
+       await supabaseAdmin
+         .from('roommate_profiles')
+         .update({ status: 'rejected', updated_at: new Date().toISOString() })
+         .eq('user_telegram_id', userTgId);
+     }
+   } catch {}
+
+   await clearSession(adminChatId);
+
+   await sendOrEditCard(
+     adminChatId,
+     `<b>Profile #${escapeHtml(cleanTarget)} Rejected / መገለጫ #${escapeHtml(cleanTarget)} ውድቅ ተደርጓል</b>
+
+ <blockquote><b>Reason Sent to User:</b>
+ ${escapeHtml(cleanReason)}</blockquote>
+
+ This listing was not published to the channel. The user has been notified to improve it and resubmit.`,
+     [[{ text: 'Pending Approvals / በግምገማ ላይ', callback_data: 'admin_list_pending' }], [{ text: 'Admin Menu / አድሚን ማውጫ', callback_data: 'admin_menu' }]],
+     messageIdToEdit
+   );
+
+   if (userTgId) {
+     const retryCallback = cleanTarget.length <= 42 ? `edit_rejected_post:${cleanTarget}` : 'post_to_channel_start';
+     await tgSend(
+       userTgId,
+       `<b>SpaceMatch · Profile Needs Improvement / ማስታወቂያዎ ማስተካከያ ይፈልጋል</b>
+
+ Your listing (<code>#${escapeHtml(cleanTarget)}</code>) was reviewed by our admin team and needs an update before it can be published to the channel.
+ ማስታወቂያዎ (<code>#${escapeHtml(cleanTarget)}</code>) በአድሚን ቡድናችን ተገምግሞ ወደ ቻናሉ ከመለጠፉ በፊት ማስተካከያ ይፈልጋል፦
+
+ <blockquote><b>Reason / የውድቅ ምክንያት:</b>
+ ${escapeHtml(cleanReason)}</blockquote>
+
+ <blockquote>Tap <b>Improve &amp; Try Again</b> below to update your details and resubmit (no extra payment required if your 3-Month Pass is active).
+ ከታች ያለውን <b>Improve &amp; Try Again</b> ቁልፍ በመጫን መረጃዎን አሻሽለው እንደገና ይላኩ።</blockquote>`,
+       {
+         inline_keyboard: [
+           [{ text: 'Improve & Try Again / አስተካክዬ ልላክ >', callback_data: retryCallback }],
+           [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+         ],
+       }
+     );
+   }
+ };
+
  // -------------------------------------------------------------------------
  // 1. HANDLE INLINE CALLBACK QUERIES
  // -------------------------------------------------------------------------
@@ -6488,6 +6616,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  callbackData.startsWith('search_unlock_contact:') ||
  callbackData.startsWith('admin_close') ||
  callbackData.startsWith('admin_approve_profile:') ||
+ callbackData.startsWith('admin_reject_pick:') ||
  callbackData.startsWith('seeker_approve:') ||
  callbackData.startsWith('space_submit_admin:') ||
  callbackData.startsWith('dyn_publish_channel:') ||
@@ -7621,28 +7750,9 @@ ${res.message}
  }
 
  if (callbackData === 'dyn_edit_menu') {
- const session = getSession(chatId);
- await sendOrEditCard(
-   chatId,
-   `<b>Edit Profile Details / መረጃ አሻሽል</b>\n\n<blockquote>Choose which field you want to update:\nማስተካከል የሚፈልጉትን መረጃ ይምረጡ:</blockquote>`,
-   [
-     [{ text: 'Age / እድሜ', callback_data: 'dyn_edit_field:age' }],
-     [{ text: 'Gender / ጾታ', callback_data: 'dyn_edit_field:gender' }],
-     [
-       { text: 'Occupation / ሙያ', callback_data: 'dyn_edit_field:job' },
-     ],
-     [{ text: 'Budget / በጀት', callback_data: 'dyn_edit_field:budget' }],
-     [{ text: 'Pref Gender / የአጋር ጾታ', callback_data: 'dyn_edit_field:pref_gender' }],
-     [{ text: 'Habits / መግለጫ', callback_data: 'dyn_edit_field:traits' }],
-     [{ text: 'House Rules / የቤት ህጎች', callback_data: 'dyn_edit_field:house_rules' }],
-     [
-       { text: 'Areas / አካባቢዎች', callback_data: 'dyn_edit_field:subcities' },
-     ],
-     [{ text: 'Back to Review / ወደ ክለሳ ተመለስ', callback_data: 'dyn_pref_to_next' }],
-   ],
-   msgId
- );
- return NextResponse.json({ ok: true });
+   const session = getSession(chatId);
+   await sendSeekerEditMenu(chatId, session.draft_data, msgId);
+   return NextResponse.json({ ok: true });
  }
 
  if (callbackData.startsWith('dyn_edit_field:')) {
@@ -8033,72 +8143,140 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  return NextResponse.json({ ok: true });
  }
 
- // Admin Action: Reject Roommate Profile
+ // Admin Action: Prompt admin to provide rejection reason before rejecting listing
  if (callbackData.startsWith('admin_reject_profile:')) {
- const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
- const adminIds = await getAdminIds();
- if (!adminIds.includes(chatId)) {
- await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can reject listings.`);
- return NextResponse.json({ ok: true });
+   const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
+   const adminIds = await getAdminIds();
+   if (!adminIds.includes(chatId)) {
+     await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can reject listings.`);
+     return NextResponse.json({ ok: true });
+   }
+
+   await saveSession({
+     telegram_id: chatId,
+     step: 'admin_awaiting_rejection_reason',
+     draft_data: {
+       ...(getSession(chatId).draft_data || {}),
+       reject_target_code: targetCode,
+       card_msg_id: msgId,
+     },
+     updated_at: new Date().toISOString(),
+   }, true);
+
+   await sendOrEditCard(
+     chatId,
+     `<b>Reject Listing #${escapeHtml(targetCode)} · Reason Required / ውድቅ ማድረጊያ ምክንያት</b>
+
+ <blockquote>Please type and send the reason why this listing is rejected (or tap a quick reason below). The user will receive your feedback so they can improve their post and try again.
+
+ እባክዎ ይህ ማስታወቂያ ውድቅ የተደረገበትን ምክንያት ይጻፉ (ወይም ከታች ይምረጡ)። ተጠቃሚው መረጃውን አሻሽሎ እንደገና እንዲልክ ምክንያትዎ ይላክለታል።</blockquote>`,
+     [
+       [{ text: 'Unclear / Short About Me', callback_data: 'admin_reject_pick:bio' }],
+       [{ text: 'Unrealistic / Unclear Budget', callback_data: 'admin_reject_pick:budget' }],
+       [{ text: 'Incomplete / Unclear Details', callback_data: 'admin_reject_pick:details' }],
+       [{ text: 'Conflicting / Mismatched Info', callback_data: 'admin_reject_pick:mismatch' }],
+       [{ text: 'Cancel / ሰርዝ', callback_data: 'admin_menu' }],
+     ],
+     msgId
+   );
+   return NextResponse.json({ ok: true });
  }
 
- const existingRejectDraft = await getRoommateDraft(targetCode);
- let userTgId: number | null = existingRejectDraft?.user_telegram_id ? Number(existingRejectDraft.user_telegram_id) : null;
- try {
- const { data: p } = await supabaseAdmin
- .from('profiles')
- .select('telegram_id')
- .ilike('display_code', targetCode)
- .maybeSingle();
- if (!userTgId && p?.telegram_id) userTgId = Number(p.telegram_id);
- } catch {}
+ if (callbackData.startsWith('admin_reject_pick:')) {
+   const adminIds = await getAdminIds();
+   if (!adminIds.includes(chatId)) {
+     await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can reject listings.`);
+     return NextResponse.json({ ok: true });
+   }
+   const reasonKey = callbackData.split(':')[1] || '';
+   const sess = getSession(chatId);
+   const targetCode = String(sess.draft_data?.reject_target_code || '').trim().replace(/^#/, '');
+   const reasonText = ADMIN_QUICK_REJECTION_REASONS[reasonKey];
+   if (!targetCode || !reasonText) {
+     await clearSession(chatId);
+     await sendOrEditCard(
+       chatId,
+       `<b>Rejection Session Expired</b>
 
- await supabaseAdmin
- .from('profiles')
- .update({ status: 'paused', onboarding_step: 'rejected' })
- .ilike('display_code', targetCode);
-
- try {
- if (existingRejectDraft) {
- await saveRoommateDraft({
- ...existingRejectDraft,
- status: 'rejected',
- updated_at: new Date().toISOString(),
- });
- }
- await supabaseAdmin
- .from('pending_roommate_drafts')
- .update({ status: 'rejected', updated_at: new Date().toISOString() })
- .ilike('id', targetCode);
- if (userTgId) {
- await supabaseAdmin
- .from('roommate_profiles')
- .update({ status: 'rejected', updated_at: new Date().toISOString() })
- .eq('user_telegram_id', userTgId);
- }
- } catch {}
-
- await sendOrEditCard(
- chatId,
- `<b>Profile #${targetCode} Rejected / መገለጫ #${targetCode} ውድቅ ተደርጓል</b>\n\n<blockquote>This listing was rejected and was not published to the channel.\nይህ ማስታወቂያ ውድቅ ተደርጓል እና ወደ ቻናሉ አልተለጠፈም።</blockquote>`,
- [[{ text: 'Admin Menu / አድሚን ማውጫ', callback_data: 'admin_menu' }]],
- msgId
- );
-
- if (userTgId) {
- await tgSend(
- userTgId,
- `<b>SpaceMatch · Profile Review Update / የማስታወቂያ ግምገማ</b>\n\nYour listing (<code>#${targetCode}</code>) was reviewed by our admin team and could not be approved for channel broadcast at this time.\nማስታወቂያዎ (<code>#${targetCode}</code>) በአድሚን ቡድናችን ተገምግሞ በአሁኑ ሰዓት ለቻናል ስርጭት ሊጸድቅ አልቻለም።\n\n<blockquote>You can edit your details and submit again anytime.\nመረጃዎን አስተካክለው በማንኛውም ጊዜ እንደገና መላክ ይችላሉ።</blockquote>`,
- {
- inline_keyboard: [
- [{ text: 'Edit Profile / መረጃዬን አስተካክል', callback_data: 'post_to_channel_start' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- ],
- }
- );
+ Please open Pending Approvals and select the listing again.`,
+       [[{ text: 'Pending Approvals', callback_data: 'admin_list_pending' }], [{ text: 'Admin Menu', callback_data: 'admin_menu' }]],
+       msgId
+     );
+     return NextResponse.json({ ok: true });
+   }
+   await executeAdminListingRejection(chatId, targetCode, reasonText, msgId);
+   return NextResponse.json({ ok: true });
  }
 
- return NextResponse.json({ ok: true });
+ // User Action: Load rejected post into edit flow so user can improve it and try again
+ if (callbackData.startsWith('edit_rejected_post:')) {
+   const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
+   const [draft, profRes] = await Promise.all([
+     getRoommateDraft(targetCode),
+     supabaseAdmin.from('profiles').select('*').eq('telegram_id', chatId).maybeSingle(),
+   ]);
+   const prof = profRes.data;
+
+   // Ownership check: prevent editing another user's draft
+   if (draft && Number(draft.user_telegram_id) && Number(draft.user_telegram_id) !== chatId) {
+     await sendPrimaryWelcomeMenu(chatId, msgId, callback.from);
+     return NextResponse.json({ ok: true });
+   }
+
+   const isSpaceCategory = Boolean(
+     draft?.listing_category === 'space_available' ||
+     draft?.space_rent ||
+     /^TMPW_|^SPMARWR/i.test(targetCode)
+   );
+   if (isSpaceCategory) {
+     await sendHaveRoomAdminDirectCard(chatId, msgId);
+     return NextResponse.json({ ok: true });
+   }
+
+   const rawBio = draft?.lifestyle_bio || prof?.roommate_traits || '';
+   const cleanBio = extractUserDescription(rawBio) || rawBio;
+   const resolvedJob = draft?.job || prof?.job || 'Professional';
+   const resolvedSubcities = Array.isArray(draft?.preferred_subcity) && draft.preferred_subcity.length > 0
+     ? draft.preferred_subcity
+     : (Array.isArray(prof?.locations) && prof.locations.length > 0 ? prof.locations : ['Bole']);
+   const resolvedPhone =
+     normalizeEthiopianPhone(draft?.phone_number || draft?.contact_phone || prof?.phone_number) ||
+     (await getSavedUserPhone(chatId)) ||
+     undefined;
+
+   const prefilledDraft: Record<string, any> = buildCleanFlowDraft(chatId, getSession(chatId).draft_data, {
+     mode: 'post_to_channel',
+     listing_category: 'seeker',
+     is_new_post: false,
+     display_code: draft?.display_code || targetCode,
+     age: draft?.age || prof?.age || 24,
+     gender: draft?.my_gender && draft.my_gender !== 'Member' ? draft.my_gender : (prof?.gender || 'Member'),
+     my_gender: draft?.my_gender && draft.my_gender !== 'Member' ? draft.my_gender : (prof?.gender || 'Member'),
+     job: resolvedJob,
+     jobs: parseJobSelections(undefined, resolvedJob),
+     budget_min: Number(draft?.budget_min ?? prof?.budget_min ?? 0),
+     budget_max: Number(draft?.budget_max ?? prof?.budget_max ?? 10000),
+     preferred_gender: draft?.preferred_gender || prof?.preferred_gender || 'Any',
+     roommate_traits: cleanBio || undefined,
+     description: cleanBio || undefined,
+     house_rules: draft?.house_rules || extractHouseRulesFromTraits(rawBio) || 'Clean, quiet & respectful',
+     preferred_subcity: resolvedSubcities,
+     ...(resolvedPhone ? { phone_number: resolvedPhone, contact_phone: resolvedPhone } : {}),
+     interstitial_seen: true,
+     preferences_seen: true,
+     rejection_reason: draft?.rejection_reason || null,
+     card_msg_id: msgId,
+   });
+
+   await saveSession({
+     telegram_id: chatId,
+     step: 'dyn_card_preview',
+     draft_data: prefilledDraft,
+     updated_at: new Date().toISOString(),
+   }, true);
+
+   await sendSeekerEditMenu(chatId, prefilledDraft, msgId);
+   return NextResponse.json({ ok: true });
  }
 
  // ── NEW: Match request confirmation (from deep-link preview card) ──────
@@ -11961,6 +12139,61 @@ All administrators of this channel can now use bot admin features, and approved 
 
  await sendSpaceStep9Photos(chatId, updatedDraft, activeMsgId);
  return NextResponse.json({ ok: true });
+ }
+
+ // ── ADMIN: REJECTION REASON INPUT ──────────────────────────────────
+ if (session.step === 'admin_awaiting_rejection_reason') {
+   if (update.message?.message_id) {
+     sendTelegram('deleteMessage', { chat_id: chatId, message_id: update.message.message_id }).catch(() => {});
+   }
+   const activeMsgId = session.draft_data?.card_msg_id;
+   const adminIds = await getAdminIds();
+   if (!adminIds.includes(chatId)) {
+     await tgSend(chatId, `<b>Access Denied.</b>`);
+     await clearSession(chatId);
+     return NextResponse.json({ ok: true });
+   }
+
+   const rawReason = text.trim();
+   if (rawReason === '/cancel' || rawReason.toLowerCase() === 'cancel') {
+     await clearSession(chatId);
+     await sendOrEditCard(
+       chatId,
+       `Rejection cancelled.`,
+       [[{ text: 'Pending Approvals', callback_data: 'admin_list_pending' }], [{ text: 'Back to Admin Menu', callback_data: 'admin_menu' }]],
+       activeMsgId
+     );
+     return NextResponse.json({ ok: true });
+   }
+
+   const targetCode = String(session.draft_data?.reject_target_code || '').trim().replace(/^#/, '');
+   if (!targetCode) {
+     await clearSession(chatId);
+     await sendOrEditCard(
+       chatId,
+       `<b>Rejection Session Expired</b>
+
+ Please open Pending Approvals and select the listing again.`,
+       [[{ text: 'Pending Approvals', callback_data: 'admin_list_pending' }], [{ text: 'Back to Admin Menu', callback_data: 'admin_menu' }]],
+       activeMsgId
+     );
+     return NextResponse.json({ ok: true });
+   }
+
+   if (rawReason.length < 3) {
+     await sendOrEditCard(
+       chatId,
+       `<b>Please Provide a Clear Reason / እባክዎ ግልጽ ምክንያት ይጻፉ</b>
+
+ <blockquote>Send at least 3 characters explaining why listing <code>#${escapeHtml(targetCode)}</code> was rejected (or tap Cancel).</blockquote>`,
+       [[{ text: 'Cancel / ሰርዝ', callback_data: 'admin_menu' }]],
+       activeMsgId
+     );
+     return NextResponse.json({ ok: true });
+   }
+
+   await executeAdminListingRejection(chatId, targetCode, rawReason, activeMsgId);
+   return NextResponse.json({ ok: true });
  }
 
  // ── ADMIN: SEARCH POST BY CODE INPUT ────────────────────────────────

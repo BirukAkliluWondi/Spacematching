@@ -183,6 +183,7 @@ export interface RoommateProfileDraft {
   unlock_fee: number;
   channel_message_id?: number | null;
   status: 'pending_approval' | 'approved' | 'rejected' | 'matched';
+  rejection_reason?: string | null;
   listing_category?: string;
   space_type?: string;
   space_rent?: number;
@@ -570,6 +571,7 @@ export async function saveRoommateDraft(draft: RoommateProfileDraft): Promise<vo
       job: draft.job,
       religion: draft.religion,
       house_rules: draft.house_rules,
+      rejection_reason: draft.rejection_reason ?? undefined,
       source_doc: draft.fayda_document_url && !draft.fayda_document_url.startsWith('{') ? draft.fayda_document_url : undefined,
     });
 
@@ -628,6 +630,7 @@ function hydrateDbDraft(dbDraft: any): RoommateProfileDraft | null {
     job: parsedMeta.job || dbDraft.job,
     religion: parsedMeta.religion || dbDraft.religion,
     house_rules: parsedMeta.house_rules || dbDraft.house_rules,
+    rejection_reason: parsedMeta.rejection_reason ?? dbDraft.rejection_reason ?? null,
     unlock_fee: Number(dbDraft.unlock_fee || 100),
   };
 }
