@@ -23,7 +23,7 @@ import {
   formatJobSelections,
 } from '../src/lib/occupation';
 import { summarizeOrdersFinancials, extractNormalizedLongNumbers } from '../src/lib/admin-ai';
-import { isPermanentListingCode, makeTempSubmissionKey } from '../src/lib/bot-session-store';
+import { isPermanentListingCode, makeTempSubmissionKey, isPaidOrAdminCandidate } from '../src/lib/bot-session-store';
 
 console.log('--- Testing Budget Range Parsing ---');
 const testCases = [
@@ -397,5 +397,16 @@ if (longPhotoSpacePost.length > 1000) {
   throw new Error(`Expected photo Space post caption <= 1000 chars, got ${longPhotoSpacePost.length}`);
 }
 console.log('Full About Me preservation checks passed! ✅');
+
+console.log('\n--- Testing Paid-Only Candidate Filter Helper ---');
+const paidSample = new Set<number>([10001, 20002]);
+if (!isPaidOrAdminCandidate(10001, paidSample)) throw new Error('Expected paid user 10001 to pass');
+if (!isPaidOrAdminCandidate('20002', paidSample)) throw new Error('Expected paid string ID 20002 to pass');
+if (isPaidOrAdminCandidate(30003, paidSample)) throw new Error('Expected unpaid user 30003 to be excluded');
+if (!isPaidOrAdminCandidate(-1000000005, paidSample)) throw new Error('Expected synthetic admin negative ID to pass');
+if (isPaidOrAdminCandidate(0, paidSample)) throw new Error('Expected zero ID to be excluded');
+if (isPaidOrAdminCandidate(null, paidSample)) throw new Error('Expected null ID to be excluded');
+if (isPaidOrAdminCandidate(undefined, paidSample)) throw new Error('Expected undefined ID to be excluded');
+console.log('Paid-only candidate filter helper checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

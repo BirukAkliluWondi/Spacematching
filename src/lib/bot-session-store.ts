@@ -1182,12 +1182,70 @@ export async function getUserMembershipStatus(telegramId: number): Promise<Membe
   );
 }
 
+export async function getActivePaidTelegramIds(): Promise<Set<number>> {
+  const paidIds = new Set<number>();
+  const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('buyer_telegram_id, renter_telegram_id')
+      .eq('payment_status', 'completed')
+      .gte('amount', 100)
+      .or(`verified_at.gte.${ninetyDaysAgo},created_at.gte.${ninetyDaysAgo}`)
+      .limit(2000);
+
+    if (error || !data) {
+      if (error) {
+        console.error('[getActivePaidTelegramIds] query error:', error);
+      }
+      return paidIds;
+    }
+
+    for (const row of data) {
+      const buyerId = Number(row.buyer_telegram_id);
+      if (Number.isFinite(buyerId) && buyerId > 0) {
+        paidIds.add(buyerId);
+      }
+      const renterId = Number(row.renter_telegram_id);
+      if (Number.isFinite(renterId) && renterId > 0) {
+        paidIds.add(renterId);
+      }
+    }
+  } catch (err) {
+    console.error('[getActivePaidTelegramIds] unexpected error:', err);
+  }
+  return paidIds;
+}
+
+export function isPaidOrAdminCandidate(telegramId: unknown, paidIds: Set<number>): boolean {
+  const numericId = Number(telegramId);
+  if (!Number.isFinite(numericId) || numericId === 0) return false;
+  // Synthetic concierge/admin listings use negative telegram_id values (< 0)
+  if (numericId < 0) return true;
+  return paidIds.has(numericId);
+}
+
 export async function activateUserMembership(
   telegramId: number,
   _orderId?: string,
   _txRef?: string
 ): Promise<MembershipStatus> {
   invalidateMembershipCache(telegramId);
+  invalidateMatchmakerPoolCache();
+  invalidateRoommatesFeedCache();
+
+  // Promote previously paused completed searcher profiles upon payment without losing saved fields
+  try {
+    await supabase
+      .from('profiles')
+      .update({ status: 'active' })
+      .eq('telegram_id', telegramId)
+      .eq('status', 'paused')
+      .eq('onboarding_step', 'completed');
+  } catch (err) {
+    console.warn('[activateUserMembership] failed to promote paused profile:', err);
+  }
+
   return await getUserMembershipStatus(telegramId);
 }
 

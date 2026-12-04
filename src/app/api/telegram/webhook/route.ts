@@ -35,6 +35,8 @@ import {
  getUserMembershipStatus,
  activateUserMembership,
  invalidateMembershipCache,
+ getActivePaidTelegramIds,
+ isPaidOrAdminCandidate,
  MembershipStatus,
  deduplicateUpdate,
  acquireActionLock,
@@ -2093,9 +2095,11 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  existingProfCode && isPermanentListingCode(existingProfCode) && existingProfMsgId
  ? existingProfCode
  : internalProfileCode;
- const profileStatusForSave = isChannelDraftOnly
- ? (existingProfStatus === 'active' && existingProfMsgId ? 'active' : 'paused')
- : 'active';
+ const callerMem = isChannelDraftOnly ? { isActive: false } : await getUserMembershipStatus(chatId);
+ const profileStatusForSave =
+ (existingProfStatus === 'active' && existingProfMsgId) || (!isChannelDraftOnly && callerMem.isActive)
+ ? 'active'
+ : 'paused';
  const profileOnboardingStepForSave = isChannelDraftOnly && !(existingProfStatus === 'active' && existingProfMsgId)
  ? 'draft'
  : 'completed';
@@ -2146,6 +2150,9 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  savedProfile = fbData;
  } else {
  savedProfile = profRes.data;
+ }
+ if (profileStatusForSave === 'active') {
+ invalidateMatchmakerPoolCache();
  }
  } catch (profileErr) {
  console.error('[completeSeekerOnboarding] parallel upsert error:', profileErr);
@@ -5651,7 +5658,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  let sharedPool: any[] = [];
  try {
  sharedPool = await matchmakerPoolCache.getOrFetch('matchmaker:raw_pool', async () => {
- const [rmRes, draftsObj, profRes] = await Promise.all([
+ const [rmRes, draftsObj, profRes, paidIds] = await Promise.all([
  supabaseAdmin
  .from('roommate_profiles')
  .select('*, users(*)')
@@ -5665,6 +5672,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  .eq('status', 'active')
  .order('created_at', { ascending: false })
  .limit(50),
+ getActivePaidTelegramIds(),
  ]);
 
  if (rmRes?.error && profRes?.error) {
@@ -5695,7 +5703,9 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  for (const p of appProfiles) {
  if (p.display_code && String(p.display_code).toUpperCase().startsWith('SPMARWR')) continue;
- if (p.status !== 'active' || (!p.gender && !p.roommate_traits)) continue;
+ const stepStr = String(p.onboarding_step || '').toLowerCase();
+ if (p.status !== 'active' || ['draft', 'rejected', 'onboarding'].includes(stepStr) || (!p.gender && !p.roommate_traits)) continue;
+ if (!isPaidOrAdminCandidate(p.telegram_id, paidIds)) continue;
  if (!registerSeen(p.id, p.telegram_id, p.display_code)) continue;
  const meta = parseTraitMeta(p.roommate_traits);
  combined.push({
@@ -5721,6 +5731,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  for (const p of dbProfiles) {
  const ownerTgId = p.user_telegram_id || p.users?.telegram_id;
+ if (!isPaidOrAdminCandidate(ownerTgId, paidIds)) continue;
  if (!registerSeen(p.id, ownerTgId, p.display_code)) continue;
  const meta = parseTraitMeta(p.lifestyle_bio);
  combined.push({
@@ -5747,6 +5758,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  for (const d of localDrafts) {
  if (d.status !== 'approved') continue;
  if (d.listing_category === 'space_available' || (d.display_code && String(d.display_code).toUpperCase().startsWith('SPMARWR'))) continue;
+ if (!isPaidOrAdminCandidate(d.user_telegram_id, paidIds)) continue;
  if (!registerSeen(d.id, d.user_telegram_id, d.display_code)) continue;
  const meta = parseTraitMeta(d.lifestyle_bio);
  combined.push({
