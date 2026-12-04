@@ -3613,7 +3613,7 @@ ${postPreview}
  ? { inline_keyboard: [[{ text: buttonText, url: `https://t.me/${cleanHandle}` }]] }
  : undefined;
 
- return { text: msg, cleanHandle, markup, isConcierge };
+ return { text: msg, cleanHandle, displayName, normalizedPhone, markup, isConcierge };
  };
 
  const getDisclaimerText = (_isAmUser: boolean) =>
@@ -3685,6 +3685,45 @@ ${postPreview}
  } catch (closePromptErr) {
  console.warn('[revealMutualMatchContacts] post-close confirmation prompt warning:', closePromptErr);
  }
+ }
+
+ // Notify all admins with a congratulations message showing both connected users' names and @usernames
+ try {
+ const adminIds = await getAdminIds();
+ const formatAdminPersonLabel = (
+ contact: { displayName: string; cleanHandle: string; normalizedPhone: string },
+ fallbackTgId?: number | null
+ ) => {
+ const safeName = escapeHtml(contact.displayName || 'SpaceMatch Member');
+ const handlePart = contact.cleanHandle
+ ? ` (@${escapeHtml(contact.cleanHandle)})`
+ : fallbackTgId && Number(fallbackTgId) > 0
+ ? ` (ID: <code>${Number(fallbackTgId)}</code>)`
+ : '';
+ const phonePart = contact.normalizedPhone ? ` · <code>${escapeHtml(contact.normalizedPhone)}</code>` : '';
+ return {
+ short: `${safeName}${handlePart}`,
+ full: `<b>${safeName}</b>${handlePart}${phonePart}`,
+ };
+ };
+
+ const reqPerson = formatAdminPersonLabel(requesterContact, requesterTgId);
+ const tgtPerson = formatAdminPersonLabel(targetContact, targetTgId);
+ const rawMatchCode = String((match as any).target_display_code || targetData?.display_code || '').trim().replace(/^#/, '');
+ const codeLine = rawMatchCode ? `\n• <b>Listing Code:</b> <code>#${escapeHtml(rawMatchCode)}</code>` : '';
+
+ const adminCongratsText = `🎉 <b>Congratulations! New Mutual Match Completed!</b>
+
+<blockquote><b>${reqPerson.short}</b> and <b>${tgtPerson.short}</b> have connected and unlocked each other's contact details!</blockquote>
+
+• <b>Requester:</b> ${reqPerson.full}
+• <b>Recipient:</b> ${tgtPerson.full}${codeLine}`.trim();
+
+ for (const adminId of adminIds) {
+ await tgSend(adminId, adminCongratsText);
+ }
+ } catch (adminNotifyErr) {
+ console.warn('[revealMutualMatchContacts] admin match notification warning:', adminNotifyErr);
  }
  } finally {
  await releaseActionLock(`match_unlock:${matchId}`);
