@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { verifyAdminRequest } from '@/lib/admin-auth';
+import { getActivePaidTelegramIds, getAllRoommateDrafts, isPermanentListingCode } from '@/lib/bot-session-store';
 
 export async function GET(request: Request) {
   try {
@@ -170,14 +171,40 @@ export async function GET(request: Request) {
       (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
     );
 
+    const [paidIds, allDrafts] = await Promise.all([
+      getActivePaidTelegramIds(),
+      getAllRoommateDrafts(),
+    ]);
+
+    const draftTgIds = new Set<number>();
+    for (const d of Object.values(allDrafts || {})) {
+      const id = Number(d?.user_telegram_id);
+      if (Number.isFinite(id) && id > 0 && d?.status !== 'matched') {
+        draftTgIds.add(id);
+      }
+    }
+
     const formatted = consolidatedList.map((u) => {
-      const prof = profilesMap.get(Number(u.telegram_id));
+      const tgIdNum = Number(u.telegram_id);
+      const prof = profilesMap.get(tgIdNum);
       const officialName =
         prof?.full_name ||
         [u.first_name, u.last_name].filter(Boolean).join(' ') ||
         'Not provided';
 
       const gender = prof?.gender || u.gender || null;
+      const alreadyPublished = Boolean(
+        prof?.display_code && isPermanentListingCode(prof.display_code) && prof?.channel_message_id
+      );
+      const hasSavedProfile =
+        !alreadyPublished &&
+        (draftTgIds.has(tgIdNum) ||
+          Boolean(
+            prof &&
+              (prof.onboarding_step === 'pending_approval' ||
+                (prof.gender &&
+                  ((Array.isArray(prof.locations) && prof.locations.length > 0) || prof.roommate_traits)))
+          ));
 
       return {
         id: u.id,
@@ -191,6 +218,9 @@ export async function GET(request: Request) {
         role: u.role || 'renter',
         display_code: prof?.display_code ? `#${prof.display_code.toUpperCase().replace(/^#/, '')}` : null,
         profile_status: prof?.status || null,
+        channel_message_id: prof?.channel_message_id || null,
+        membership_active: tgIdNum < 0 ? true : paidIds.has(tgIdNum),
+        has_saved_profile: hasSavedProfile,
         locations: prof?.locations || [],
         budget_min: prof?.budget_min || 0,
         budget_max: prof?.budget_max || 0,

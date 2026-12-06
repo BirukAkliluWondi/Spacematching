@@ -43,6 +43,9 @@ interface AdminUser {
  role: string;
  display_code?: string | null;
  profile_status?: string | null;
+ channel_message_id?: number | null;
+ membership_active?: boolean;
+ has_saved_profile?: boolean;
  locations?: string[];
  budget_min?: number;
  budget_max?: number;
@@ -67,6 +70,8 @@ export default function AdminPage() {
  const [loadingUsers, setLoadingUsers] = useState(false);
  const [userSearchQuery, setUserSearchQuery] = useState('');
  const [userFilter, setUserFilter] = useState<'all' | 'active_profile' | 'phone_verified'>('all');
+ const [grantingUserId, setGrantingUserId] = useState<number | null>(null);
+ const [txRefDrafts, setTxRefDrafts] = useState<Record<number, string>>({});
 
  const getAdminHeaders = (extra?: Record<string, string>): Record<string, string> => {
    const tgInit = typeof window !== 'undefined' ? (window as any).Telegram?.WebApp?.initData : '';
@@ -269,6 +274,43 @@ export default function AdminPage() {
  console.error('Failed to load users:', err);
  } finally {
  setLoadingUsers(false);
+ }
+ };
+
+ const handleGrantPassAndPost = async (u: AdminUser) => {
+ if (!u.telegram_id || u.telegram_id <= 0) return;
+ setGrantingUserId(u.telegram_id);
+ setActionStatus(null);
+ try {
+ const res = await fetch('/api/admin/users/grant-pass', {
+ method: 'POST',
+ headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
+ body: JSON.stringify({
+ telegram_id: u.telegram_id,
+ tx_ref: (txRefDrafts[u.telegram_id] || '').trim() || undefined,
+ auto_post: true,
+ }),
+ });
+ const data = await res.json();
+ if (!res.ok || !data.success) {
+ setActionStatus(`❌ Error for ${u.full_name}: ${data.error || 'Grant failed'}`);
+ return;
+ }
+ const postMsg =
+ data.postStatus === 'published' && data.displayCode
+ ? ` & auto-posted #${data.displayCode} to channel`
+ : data.postStatus === 'already_published' && data.displayCode
+ ? ` (existing post #${data.displayCode} active)`
+ : data.postStatus === 'broadcast_failed'
+ ? ` (channel broadcast error: ${data.postError})`
+ : ' (no saved draft to auto-post yet)';
+ setActionStatus(`✅ 3-Month Pass active for ${u.full_name}${postMsg}!`);
+ setTxRefDrafts((prev) => ({ ...prev, [u.telegram_id]: '' }));
+ await Promise.all([fetchUsers(userSearchQuery), fetchAdminData()]);
+ } catch (err: any) {
+ setActionStatus(`❌ Error: ${err?.message || 'Network failure'}`);
+ } finally {
+ setGrantingUserId(null);
  }
  };
 
@@ -946,10 +988,24 @@ export default function AdminPage() {
  {/* Header: Name + Badge */}
  <div className="flex items-start justify-between gap-2">
  <div>
- <div className="flex items-center gap-2">
+ <div className="flex items-center gap-2 flex-wrap">
  <h3 className="font-bold text-slate-100 text-sm">
  {u.full_name}
  </h3>
+ {u.membership_active ? (
+ <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+ 3-Mo Pass Active
+ </span>
+ ) : (
+ <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+ Unpaid
+ </span>
+ )}
+ {u.has_saved_profile && (
+ <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+ Saved Draft Ready
+ </span>
+ )}
  {hasActiveProfile && (
  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
  Active Profile
@@ -1037,6 +1093,37 @@ export default function AdminPage() {
  )}
  </div>
  </div>
+
+ {/* Manual Admin Payment Grant + Auto-Post Saved Profile */}
+ {u.telegram_id > 0 && (!u.membership_active || u.has_saved_profile) && (
+ <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row gap-2">
+ {!u.membership_active && (
+ <input
+ type="text"
+ value={txRefDrafts[u.telegram_id] || ''}
+ onChange={(e) =>
+ setTxRefDrafts((prev) => ({ ...prev, [u.telegram_id]: e.target.value }))
+ }
+ placeholder="TX Ref (optional)"
+ className="sm:w-36 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+ />
+ )}
+ <button
+ type="button"
+ disabled={grantingUserId === u.telegram_id}
+ onClick={() => handleGrantPassAndPost(u)}
+ className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition text-center"
+ >
+ {grantingUserId === u.telegram_id
+ ? 'Processing...'
+ : !u.membership_active && u.has_saved_profile
+ ? 'Verify Pay & Auto-Post (3 Mo)'
+ : !u.membership_active
+ ? 'Verify Pay & Grant 3-Mo Pass'
+ : 'Auto-Post Saved Profile'}
+ </button>
+ </div>
+ )}
 
  {/* Card Actions */}
  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">

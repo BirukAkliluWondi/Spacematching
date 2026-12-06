@@ -53,6 +53,7 @@ import {
 } from '@/lib/bot-session-store';
 import { signAdminToken } from '@/lib/admin-auth';
 import { askAdminAi, formatAdminAiTelegramHtml } from '@/lib/admin-ai';
+import { grantUserPassAndAutoPost, inspectUserSavedDraftStatus } from '@/lib/admin-grant';
 import {
   ResilientMemoryCache,
   matchmakerPoolCache,
@@ -975,6 +976,19 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  ? new Date(user?.created_at || prof?.created_at).toLocaleDateString('en-US', { dateStyle: 'medium' })
  : 'Unknown';
 
+ const [memStatus, draftInfo] = await Promise.all([
+ getUserMembershipStatus(targetTelegramId),
+ inspectUserSavedDraftStatus(targetTelegramId),
+ ]);
+ const passStatusText = memStatus.isActive
+ ? `<b>ACTIVE (${memStatus.daysRemaining} days left)</b>`
+ : `<b>NOT ACTIVE (Unpaid)</b>`;
+ const draftStatusText = draftInfo.hasAlreadyPublished
+ ? `<b>Live on Channel (#${escapeHtml(draftInfo.publishedCode || '')})</b>`
+ : draftInfo.hasSavedDraft
+ ? `<b>Saved Draft Ready (${draftInfo.draftCategory === 'space_available' ? 'Space' : 'Roommate'})</b>`
+ : `None submitted yet`;
+
  const dossierText = `<b>SpaceMatch Admin · Resident Dossier</b>
 
 ━━━━━━━━━━━━━━━━━━━━━
@@ -993,6 +1007,8 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
 
 ━━━━━━━━━━━━━━━━━━━━━
 <b>SPACEMATCH ACTIVITY & PREFERENCES</b>
+• <b>3-Month Pass:</b> ${passStatusText}
+• <b>Saved Post / Draft:</b> ${draftStatusText}
 • <b>Listing Code:</b> <code>${displayCode}</code>
 • <b>Account Status:</b> <b>${accountStatus}</b>
 • <b>Preferred Locations:</b> <code>${escapeHtml(locations)}</code>
@@ -1001,6 +1017,13 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  `.trim();
 
  const dossierButtons: any[] = [];
+ if (!memStatus.isActive && draftInfo.hasSavedDraft) {
+ dossierButtons.push([{ text: 'Verify Pay & Post (3 Mo) >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
+ } else if (!memStatus.isActive) {
+ dossierButtons.push([{ text: 'Verify Pay & Grant 3 Mo >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
+ } else if (draftInfo.hasSavedDraft) {
+ dossierButtons.push([{ text: 'Publish Saved Profile >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
+ }
  if (rawHandle && /^[a-zA-Z0-9_]{5,32}$/.test(rawHandle)) {
  dossierButtons.push([{ text: `DM @${rawHandle} / መልእክት >`, url: `https://t.me/${rawHandle}` }]);
  }
@@ -6666,6 +6689,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  callbackData.startsWith('match_decline:') ||
  callbackData.startsWith('search_unlock_contact:') ||
  callbackData.startsWith('admin_close') ||
+ callbackData.startsWith('admin_grant_and_post:') ||
  callbackData.startsWith('admin_approve_profile:') ||
  callbackData.startsWith('admin_reject_pick:') ||
  callbackData.startsWith('seeker_approve:') ||
@@ -8022,6 +8046,80 @@ ${res.message}
  }
 
  // Admin Action: Approve and Broadcast Roommate Profile to Channel
+ if (callbackData.startsWith('admin_grant_and_post:')) {
+ const targetTgId = Number((callbackData.split(':')[1] || '').trim());
+ const adminIds = await getAdminIds();
+ if (!adminIds.includes(chatId)) {
+ await tgSend(chatId, `<b>Access Denied.</b> Only SpaceMatch administrators can verify payments.`);
+ return NextResponse.json({ ok: true });
+ }
+ if (!targetTgId || !Number.isFinite(targetTgId) || targetTgId <= 0) {
+ await tgSend(chatId, `<b>Invalid target user ID.</b>`);
+ return NextResponse.json({ ok: true });
+ }
+
+ const grantRes = await grantUserPassAndAutoPost({
+ targetTelegramId: targetTgId,
+ adminTelegramId: chatId,
+ autoPost: true,
+ notifyUser: true,
+ });
+
+ if (!grantRes.success) {
+ await sendOrEditCard(
+ chatId,
+ `<b>Could Not Grant 3-Month Pass</b>\n\n<blockquote>${escapeHtml(grantRes.error || 'Unknown error')}</blockquote>`,
+ [
+ [{ text: 'Retry', callback_data: `admin_grant_and_post:${targetTgId}` }],
+ [{ text: 'Admin Menu', callback_data: 'admin_menu' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
+
+ // Also unlock any accepted pending_payment match waiting for this user
+ try {
+ const { data: targetProf } = await supabaseAdmin
+ .from('profiles')
+ .select('id')
+ .eq('telegram_id', targetTgId)
+ .maybeSingle();
+ if (targetProf?.id) {
+ const { data: matchRows } = await supabaseAdmin
+ .from('matches')
+ .select('id')
+ .eq('status', 'pending_payment')
+ .or(`requester_id.eq.${targetProf.id},target_id.eq.${targetProf.id}`)
+ .order('created_at', { ascending: false })
+ .limit(5);
+ for (const m of matchRows || []) {
+ if (m?.id) await revealMutualMatchContacts(m.id);
+ }
+ }
+ } catch {}
+
+ const postSummary =
+ grantRes.postStatus === 'published'
+ ? `<b>Profile Auto-Posted:</b> <code>#${escapeHtml(grantRes.displayCode || '')}</code> (live in channel)`
+ : grantRes.postStatus === 'already_published'
+ ? `<b>Existing Post Active:</b> <code>#${escapeHtml(grantRes.displayCode || '')}</code>`
+ : grantRes.postStatus === 'broadcast_failed'
+ ? `<b>Channel Post Error:</b> ${escapeHtml(grantRes.postError || 'Broadcast failed')}`
+ : `No unpublished draft found — user can now post or search directly for 3 months.`;
+
+ await sendOrEditCard(
+ chatId,
+ `✅ <b>Manual Payment Verified & 3-Month Pass Active</b>\n\n<blockquote>• <b>User ID:</b> <code>${targetTgId}</code>\n• <b>3-Month Pass:</b> <b>Active (${grantRes.membership.daysRemaining} days)</b>\n• <b>Ref:</b> <code>${escapeHtml(grantRes.txRef || 'ADMIN_MANUAL')}</code>\n• ${postSummary}</blockquote>\n\nThe user has been notified on Telegram.`,
+ [
+ [{ text: 'Search Another User', callback_data: 'admin_search_user_prompt' }],
+ [{ text: 'Admin Menu', callback_data: 'admin_menu' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
+
  if (callbackData.startsWith('admin_approve_profile:')) {
  const targetCode = (callbackData.split(':')[1] || '').trim().replace(/^#/, '');
  const adminIds = await getAdminIds();
