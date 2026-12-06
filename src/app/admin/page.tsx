@@ -277,7 +277,7 @@ export default function AdminPage() {
  }
  };
 
- const handleGrantPassAndPost = async (u: AdminUser) => {
+ const handleGrantPassAndPost = async (u: AdminUser, autoPost: boolean) => {
  if (!u.telegram_id || u.telegram_id <= 0) return;
  setGrantingUserId(u.telegram_id);
  setActionStatus(null);
@@ -288,7 +288,7 @@ export default function AdminPage() {
  body: JSON.stringify({
  telegram_id: u.telegram_id,
  tx_ref: (txRefDrafts[u.telegram_id] || '').trim() || undefined,
- auto_post: true,
+ auto_post: autoPost,
  }),
  });
  const data = await res.json();
@@ -303,6 +303,8 @@ export default function AdminPage() {
  ? ` (existing post #${data.displayCode} active)`
  : data.postStatus === 'broadcast_failed'
  ? ` (channel broadcast error: ${data.postError})`
+ : data.postStatus === 'skipped'
+ ? ' (full 3-month access only; not posted to channel)'
  : ' (no saved draft to auto-post yet)';
  setActionStatus(`✅ 3-Month Pass active for ${u.full_name}${postMsg}!`);
  setTxRefDrafts((prev) => ({ ...prev, [u.telegram_id]: '' }));
@@ -1094,9 +1096,9 @@ export default function AdminPage() {
  </div>
  </div>
 
- {/* Manual Admin Payment Grant + Auto-Post Saved Profile */}
+ {/* Manual Admin Payment Grant Choices: Access Only vs Access + Post to Channel */}
  {u.telegram_id > 0 && (!u.membership_active || u.has_saved_profile) && (
- <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row gap-2">
+ <div className="pt-2 border-t border-slate-800/80 space-y-2">
  {!u.membership_active && (
  <input
  type="text"
@@ -1105,23 +1107,35 @@ export default function AdminPage() {
  setTxRefDrafts((prev) => ({ ...prev, [u.telegram_id]: e.target.value }))
  }
  placeholder="TX Ref (optional)"
- className="sm:w-36 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+ className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
  />
  )}
+ <div className="flex flex-col sm:flex-row gap-2">
+ {!u.membership_active && (
  <button
  type="button"
  disabled={grantingUserId === u.telegram_id}
- onClick={() => handleGrantPassAndPost(u)}
+ onClick={() => handleGrantPassAndPost(u, false)}
+ className="flex-1 py-1.5 px-3 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition text-center"
+ >
+ {grantingUserId === u.telegram_id ? 'Processing...' : 'Verify & Grant Access Only'}
+ </button>
+ )}
+ {(!u.membership_active || u.has_saved_profile) && (
+ <button
+ type="button"
+ disabled={grantingUserId === u.telegram_id}
+ onClick={() => handleGrantPassAndPost(u, true)}
  className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition text-center"
  >
  {grantingUserId === u.telegram_id
  ? 'Processing...'
- : !u.membership_active && u.has_saved_profile
- ? 'Verify Pay & Auto-Post (3 Mo)'
  : !u.membership_active
- ? 'Verify Pay & Grant 3-Mo Pass'
+ ? 'Verify, Grant & Post'
  : 'Auto-Post Saved Profile'}
  </button>
+ )}
+ </div>
  </div>
  )}
 

@@ -1017,10 +1017,9 @@ ${postLink ? `• <b>Channel Link / የቻናል ማስፈንጠሪያ:</b> <a h
  `.trim();
 
  const dossierButtons: any[] = [];
- if (!memStatus.isActive && draftInfo.hasSavedDraft) {
- dossierButtons.push([{ text: 'Verify Pay & Post (3 Mo) >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
- } else if (!memStatus.isActive) {
- dossierButtons.push([{ text: 'Verify Pay & Grant 3 Mo >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
+ if (!memStatus.isActive) {
+ dossierButtons.push([{ text: 'Verify & Grant Access Only >', callback_data: `admin_grant_only:${targetTelegramId}` }]);
+ dossierButtons.push([{ text: 'Verify, Grant & Post >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
  } else if (draftInfo.hasSavedDraft) {
  dossierButtons.push([{ text: 'Publish Saved Profile >', callback_data: `admin_grant_and_post:${targetTelegramId}` }]);
  }
@@ -6689,6 +6688,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  callbackData.startsWith('match_decline:') ||
  callbackData.startsWith('search_unlock_contact:') ||
  callbackData.startsWith('admin_close') ||
+ callbackData.startsWith('admin_grant_only:') ||
  callbackData.startsWith('admin_grant_and_post:') ||
  callbackData.startsWith('admin_approve_profile:') ||
  callbackData.startsWith('admin_reject_pick:') ||
@@ -8045,8 +8045,9 @@ ${res.message}
  return NextResponse.json({ ok: true });
  }
 
- // Admin Action: Approve and Broadcast Roommate Profile to Channel
- if (callbackData.startsWith('admin_grant_and_post:')) {
+ // Admin Action: Manual Payment Verify -> Grant 3-Mo Pass Only OR Grant + Auto-Post to Channel
+ if (callbackData.startsWith('admin_grant_and_post:') || callbackData.startsWith('admin_grant_only:')) {
+ const autoPost = callbackData.startsWith('admin_grant_and_post:');
  const targetTgId = Number((callbackData.split(':')[1] || '').trim());
  const adminIds = await getAdminIds();
  if (!adminIds.includes(chatId)) {
@@ -8061,7 +8062,7 @@ ${res.message}
  const grantRes = await grantUserPassAndAutoPost({
  targetTelegramId: targetTgId,
  adminTelegramId: chatId,
- autoPost: true,
+ autoPost,
  notifyUser: true,
  });
 
@@ -8070,7 +8071,7 @@ ${res.message}
  chatId,
  `<b>Could Not Grant 3-Month Pass</b>\n\n<blockquote>${escapeHtml(grantRes.error || 'Unknown error')}</blockquote>`,
  [
- [{ text: 'Retry', callback_data: `admin_grant_and_post:${targetTgId}` }],
+ [{ text: 'Retry', callback_data: `${autoPost ? 'admin_grant_and_post' : 'admin_grant_only'}:${targetTgId}` }],
  [{ text: 'Admin Menu', callback_data: 'admin_menu' }],
  ],
  msgId
@@ -8106,6 +8107,8 @@ ${res.message}
  ? `<b>Existing Post Active:</b> <code>#${escapeHtml(grantRes.displayCode || '')}</code>`
  : grantRes.postStatus === 'broadcast_failed'
  ? `<b>Channel Post Error:</b> ${escapeHtml(grantRes.postError || 'Broadcast failed')}`
+ : grantRes.postStatus === 'skipped'
+ ? `<b>Mode:</b> Full 3-Month Access Only (not posted to channel).`
  : `No unpublished draft found — user can now post or search directly for 3 months.`;
 
  await sendOrEditCard(
