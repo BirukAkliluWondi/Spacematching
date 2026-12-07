@@ -3646,9 +3646,12 @@ ${postPreview}
  ? ` Chat with Coordinator / ከአስተዳዳሪ ጋር አውራ (@${cleanHandle}) ↗`
  : ` Open Chat with ${displayName.split(' ')[0]} / በቴሌግራም አውራ ↗`;
 
- const markup = cleanHandle
- ? { inline_keyboard: [[{ text: buttonText, url: `https://t.me/${cleanHandle}` }]] }
- : undefined;
+ const markup = {
+ inline_keyboard: [
+ ...(cleanHandle ? [[{ text: buttonText, url: `https://t.me/${cleanHandle}` }]] : []),
+ [CONTACT_DEVELOPER_BUTTON],
+ ],
+ };
 
  return { text: msg, cleanHandle, displayName, normalizedPhone, markup, isConcierge };
  };
@@ -3909,6 +3912,7 @@ Your real name, phone number, and Telegram handle remain 100% private. Once appr
  [{ text: 'Find Matches / አጋሮችን ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ];
 
  if (ENABLE_DYNAMIC_START_IMAGE) {
@@ -4082,6 +4086,7 @@ Direct contact details stay protected. Once approved, your space listing will be
     [{ text: 'Find Matches / አጋሮችን ፈልግ >', callback_data: 'matchmaker_start' }],
     [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
     [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+    [CONTACT_DEVELOPER_BUTTON],
   ];
 
   if (ENABLE_DYNAMIC_START_IMAGE) {
@@ -4681,6 +4686,7 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  [
  [{ text: 'Find Others / ሌሎችን ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  messageIdToEdit
  );
@@ -5866,6 +5872,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_branch_seeker' }],
  [{ text: 'Try Again / እንደገና ሞክር', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, emptyText, emptyKeyboardRows, messageIdToEdit);
@@ -5966,6 +5973,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_branch_seeker' }],
  [{ text: 'Change Filters / መስፈርቶችን ቀይር', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, noMatchesText, noMatchesKeyboardRows, messageIdToEdit);
@@ -6033,7 +6041,8 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Row 3 (2-Column Action Grid): Refine & Main Menu
  inlineKeyboardRows.push([{ text: 'Refine Filters / አጣራ', callback_data: 'matchmaker_start' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON]);
 
  await sendOrEditCard(chatId, matchCardText, inlineKeyboardRows, messageIdToEdit);
  };
@@ -9439,6 +9448,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Post New / አዲስ ልጠፍ', callback_data: 'post_profile_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9454,6 +9464,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9510,6 +9521,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9528,6 +9540,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  `<b>Kept Visible in Match Searches / በዝርዝሩ ውስጥ ክፍት ሆነዋል</b>\n\n<blockquote>You will continue appearing in compatible roommate searches on SpaceMatch Addis.\n\nከተስማሚ የቤት አጋር ፈላጊዎች ጋር መታየትዎን ይቀጥላሉ።</blockquote>`,
  [
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -11343,6 +11356,7 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  inline_keyboard: [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  });
  }
@@ -13907,6 +13921,7 @@ All administrators of this channel can now use bot admin features, and approved 
  inline_keyboard: [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  });
  }
