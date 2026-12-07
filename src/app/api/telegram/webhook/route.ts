@@ -36,6 +36,7 @@ import {
  activateUserMembership,
  invalidateMembershipCache,
  getActivePaidTelegramIds,
+ getAdminTelegramIdSet,
  isPaidOrAdminCandidate,
  MembershipStatus,
  deduplicateUpdate,
@@ -132,6 +133,11 @@ import {
 } from '@/lib/locations';
 
 const ALL_SUBCITIES = [...TOP_10_ADDIS_PRESETS];
+const DEVELOPER_TELEGRAM_URL = 'https://t.me/birukadiyee';
+const CONTACT_DEVELOPER_BUTTON = {
+  text: 'Contact Developer ↗',
+  url: DEVELOPER_TELEGRAM_URL,
+};
 
 // Serverless timeout headroom for OCR, QR decoding, dynamic PNG generation, and bank API polling
 export const maxDuration = 60;
@@ -3391,11 +3397,13 @@ ${postPreview}
 
 • <b>አማርኛ (Amharic):</b> የተፈጥሮና ቀጥተኛ የአማርኛ ቋንቋ
 • <b>English:</b> Standard English interface
- `.trim();
+
+<b>Built by @birukadiyee</b>`.trim();
  const keyboard = [
  [{ text: 'አማርኛ (Amharic)', callback_data: 'set_lang:am' }],
  [{ text: 'English', callback_data: 'set_lang:en' }],
  [{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ];
  return await sendOrEditCard(chatId, text, keyboard, messageIdToEdit);
  };
@@ -3677,6 +3685,18 @@ ${postPreview}
  await tgSend(requesterTgId, targetContact.text, targetContact.markup);
  }
 
+ let targetHasPublishedChannelPost = false;
+ const sendCandidateOptOutPrompt = async (recipientTgId: number) => {
+ if (!recipientTgId || recipientTgId <= 0) return;
+ const optOutText = `<b>Stay in Future Match Searches? / ለሌሎች ተፈላጊዎች ክፍት ይሁኑ?</b>\n\n<blockquote>You are now connected! If you haven't finalized and agreed yet, stay visible for other matches. Once you agree, would you like to remove yourself from the list of future candidates for other SpaceMatch searchers? (Your 3-Month Pass stays active.)\n\nግንኙነቱ ተሳክቷል! ገና ካልተስማማችሁ ለሌሎች ተዛማጆች ክፍት ሆነው መቆየት ይችላሉ። ከተስማማችሁ ግን ሌሎች ፈላጊዎች እንዳያዩዎት ከወደፊት ተዛማጅ ዝርዝር ውስጥ እንድናወጣዎ ይፈልጋሉ?</blockquote>`;
+ await tgSend(recipientTgId, optOutText, {
+ inline_keyboard: [
+ [{ text: 'Yes, Remove From List / አውጣኝ', callback_data: `pause_candidate_after_match:${recipientTgId}` }],
+ [{ text: 'Keep Me Visible / ክፍት ይሁን', callback_data: `keep_candidate_active:${recipientTgId}` }],
+ ],
+ });
+ };
+
  if (targetNotifyId) {
  if (triggerChatId === targetNotifyId && messageIdToEdit) {
  const targetCardText = `${getDisclaimerText(targetIsAm)}\n\n${requesterContact.text}`;
@@ -3690,7 +3710,7 @@ ${postPreview}
  await tgSend(targetNotifyId, requesterContact.text, requesterContact.markup);
  }
 
- // Ask listing owner (or assigned Admin for concierge listings) whether to close the channel post now
+ // Ask ONLY the party whose listing is actually posted on the channel whether to close their channel post
  try {
  const rawCodeForClose = String((match as any).target_display_code || targetData?.display_code || '').trim().replace(/^#/, '');
  const targetKeyForClose = rawCodeForClose || String(targetData?.id || '').trim();
@@ -3701,19 +3721,36 @@ ${postPreview}
  const alreadyClosed = ['matched', 'closed', 'archived', 'rejected', 'rented'].includes(targetCurrStatus) ||
  ['archived', 'matched', 'closed'].includes(draftCurrStatus);
 
- if (targetKeyForClose && !alreadyClosed && (closeMsgId || /^SPMAR/i.test(rawCodeForClose) || targetCurrStatus === 'active')) {
+ targetHasPublishedChannelPost = Boolean(
+ targetKeyForClose &&
+ !alreadyClosed &&
+ (closeMsgId || /^SPMAR/i.test(rawCodeForClose))
+ );
+
+ if (targetHasPublishedChannelPost) {
  const labelCode = rawCodeForClose ? `#${escapeHtml(rawCodeForClose)}` : 'your listing';
- const closePromptText = `<b>Close Channel Post? / ማስታወቂያው ይዘጋ?</b>\n\n<blockquote>You are now connected! Should we mark channel post <b>${labelCode}</b> as <b>CLOSED / MATCHED</b> so others see it is already matched?\n\nግንኙነቱ ተሳክቷል! ሌሎች ሰዎች ቀድሞውኑ እንደተዛመደ እንዲያዩ የቻናል ማስታወቂያ <b>${labelCode}</b> እንደተዘጋ ምልክት እናድርግበት?</blockquote>`;
+ const closePromptText = `<b>Close Channel Post? / ማስታወቂያው ይዘጋ?</b>\n\n<blockquote>You are now connected! If you haven't finalized and agreed yet, keep it open so others can still contact you. Once you agree, should we mark channel post <b>${labelCode}</b> as <b>CLOSED / MATCHED</b>?\n\nግንኙነቱ ተሳክቷል! ገና ካልተስማማችሁ ማስታወቂያውን ክፍት አድርገው መቆየት ይችላሉ። ከተስማማችሁ ግን የቻናል ማስታወቂያ <b>${labelCode}</b> እንደተዘጋ ምልክት እናድርግበት?</blockquote>`;
  await tgSend(targetNotifyId, closePromptText, {
  inline_keyboard: [
  [{ text: 'Yes, Close Post / አዎ ዝጋው', callback_data: `confirm_close_post:${targetKeyForClose}` }],
  [{ text: 'Keep Post Open / ክፍት ይሁን', callback_data: `keep_post_open:${targetKeyForClose}` }],
  ],
  });
+ } else if (targetTgId && targetTgId > 0) {
+ await sendCandidateOptOutPrompt(targetTgId);
  }
  } catch (closePromptErr) {
  console.warn('[revealMutualMatchContacts] post-close confirmation prompt warning:', closePromptErr);
  }
+ }
+
+ // Ask the non-poster party (requester) whether to remove themselves from future roommate candidate searches
+ try {
+ if (requesterTgId && requesterTgId > 0 && requesterTgId !== targetNotifyId) {
+ await sendCandidateOptOutPrompt(requesterTgId);
+ }
+ } catch (optOutErr) {
+ console.warn('[revealMutualMatchContacts] requester candidate opt-out prompt warning:', optOutErr);
  }
 
  // Notify all admins with a congratulations message showing both connected users' names and @usernames
@@ -4896,7 +4933,8 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
     // Strict Grid Symmetry: 2-Column Action Grid
     buttons.push([{ text: 'Find Roommates / የቤት አጋር ፈልግ >', callback_data: 'search_roommate_start' }],
-    [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
+    [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+    [CONTACT_DEVELOPER_BUTTON]);
 
     let cardMessageId: number | undefined;
 
@@ -4926,12 +4964,13 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Helper: Platform Help & User Guide
  const sendHelpGuide = async (chatId: number, messageIdToEdit?: number) => {
-    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Phone / ስልክ:</b> One-tap phone verification keeps matches genuine.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /cancel — Reset / ሰርዝ`.trim();
+    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Phone / ስልክ:</b> One-tap phone verification keeps matches genuine.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /help — Help & Developer / እገዛ\n• /cancel — Reset / ሰርዝ\n\n<b>💻 DEVELOPED BY @birukadiyee</b>\n<blockquote>Need custom Telegram bots, SaaS platforms, or feedback? Reach the developer directly below.</blockquote>`.trim();
 
  const keyboard = [
  [{ text: 'Find a Roommate / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_profile_start' }],
  [{ text: 'Back to Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, guideText, keyboard, messageIdToEdit);
@@ -5680,7 +5719,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  let sharedPool: any[] = [];
  try {
  sharedPool = await matchmakerPoolCache.getOrFetch('matchmaker:raw_pool', async () => {
- const [rmRes, draftsObj, profRes, paidIds] = await Promise.all([
+ const [rmRes, draftsObj, profRes, paidIds, adminIds] = await Promise.all([
  supabaseAdmin
  .from('roommate_profiles')
  .select('*, users(*)')
@@ -5695,6 +5734,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  .order('created_at', { ascending: false })
  .limit(50),
  getActivePaidTelegramIds(),
+ getAdminTelegramIdSet(),
  ]);
 
  if (rmRes?.error && profRes?.error) {
@@ -5727,7 +5767,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  if (p.display_code && String(p.display_code).toUpperCase().startsWith('SPMARWR')) continue;
  const stepStr = String(p.onboarding_step || '').toLowerCase();
  if (p.status !== 'active' || ['draft', 'rejected', 'onboarding'].includes(stepStr) || (!p.gender && !p.roommate_traits)) continue;
- if (!isPaidOrAdminCandidate(p.telegram_id, paidIds)) continue;
+ if (!isPaidOrAdminCandidate(p.telegram_id, paidIds, adminIds)) continue;
  if (!registerSeen(p.id, p.telegram_id, p.display_code)) continue;
  const meta = parseTraitMeta(p.roommate_traits);
  combined.push({
@@ -5753,7 +5793,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  for (const p of dbProfiles) {
  const ownerTgId = p.user_telegram_id || p.users?.telegram_id;
- if (!isPaidOrAdminCandidate(ownerTgId, paidIds)) continue;
+ if (!isPaidOrAdminCandidate(ownerTgId, paidIds, adminIds)) continue;
  if (!registerSeen(p.id, ownerTgId, p.display_code)) continue;
  const meta = parseTraitMeta(p.lifestyle_bio);
  combined.push({
@@ -5780,7 +5820,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  for (const d of localDrafts) {
  if (d.status !== 'approved') continue;
  if (d.listing_category === 'space_available' || (d.display_code && String(d.display_code).toUpperCase().startsWith('SPMARWR'))) continue;
- if (!isPaidOrAdminCandidate(d.user_telegram_id, paidIds)) continue;
+ if (!isPaidOrAdminCandidate(d.user_telegram_id, paidIds, adminIds)) continue;
  if (!registerSeen(d.id, d.user_telegram_id, d.display_code)) continue;
  const meta = parseTraitMeta(d.lifestyle_bio);
  combined.push({
@@ -6699,6 +6739,8 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  callbackData.startsWith('user_close_listing:') ||
  callbackData.startsWith('owner_close_listing:') ||
  callbackData.startsWith('close_channel_post:') ||
+ callbackData.startsWith('pause_candidate_after_match:') ||
+ callbackData.startsWith('keep_candidate_active:') ||
  callbackData === 'admin_post_confirm' ||
  callbackData === 'seeker_final_submit';
 
@@ -8823,6 +8865,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_profile_start' }],
  [{ text: 'My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9417,6 +9460,80 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  return NextResponse.json({ ok: true });
  }
 
+ if (callbackData.startsWith('pause_candidate_after_match:')) {
+ const targetUserTg = Number(callbackData.slice(callbackData.indexOf(':') + 1).trim());
+ const adminIds = await getAdminIds();
+ if (targetUserTg && targetUserTg !== chatId && !adminIds.includes(chatId)) {
+ await tgSend(chatId, `<b>Access Denied / ፈቃድ የለም።</b>`);
+ return NextResponse.json({ ok: true });
+ }
+ const effectiveTgId = targetUserTg || chatId;
+
+ try {
+ await supabaseAdmin
+ .from('profiles')
+ .update({ status: 'paused' })
+ .eq('telegram_id', effectiveTgId);
+ } catch (e) {
+ console.warn('[pause_candidate_after_match] profiles pause warning:', e);
+ }
+ try {
+ await supabaseAdmin
+ .from('roommate_profiles')
+ .update({ status: 'matched' })
+ .eq('user_telegram_id', effectiveTgId)
+ .eq('status', 'approved');
+ } catch (e) {
+ console.warn('[pause_candidate_after_match] roommate_profiles matched warning:', e);
+ }
+ try {
+ const allDrafts = await getAllRoommateDrafts();
+ for (const d of Object.values(allDrafts || {})) {
+ if (Number(d.user_telegram_id) === effectiveTgId && d.status === 'approved' && d.listing_category !== 'space_available') {
+ await saveRoommateDraft({
+ ...d,
+ status: 'matched',
+ updated_at: new Date().toISOString(),
+ });
+ }
+ }
+ } catch (e) {
+ console.warn('[pause_candidate_after_match] drafts matched warning:', e);
+ }
+
+ invalidateMatchmakerPoolCache();
+ invalidateRoommatesFeedCache();
+
+ await sendOrEditCard(
+ chatId,
+ `✅ <b>Removed From Future Match Searches / ከተዛማጅ ዝርዝር ወጥተዋል</b>\n\n<blockquote>You have been hidden from future SpaceMatch roommate candidate searches. Your <b>3-Month Pass</b> and saved profile remain intact—if you ever need to search or post again, you can re-enter anytime.\n\nከወደፊት የቤት አጋር ፍለጋ ዝርዝር ውስጥ ተደብቀዋል። የ3 ወር አባልነት ፓስዎ ግን አልተቋረጠም፤ በማንኛውም ጊዜ ተመልሰው መፈለግ ወይም መለጠፍ ይችላሉ።</blockquote>`,
+ [
+ [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
+
+ if (callbackData.startsWith('keep_candidate_active:')) {
+ const targetUserTg = Number(callbackData.slice(callbackData.indexOf(':') + 1).trim());
+ const adminIds = await getAdminIds();
+ if (targetUserTg && targetUserTg !== chatId && !adminIds.includes(chatId)) {
+ await tgSend(chatId, `<b>Access Denied / ፈቃድ የለም።</b>`);
+ return NextResponse.json({ ok: true });
+ }
+ await sendOrEditCard(
+ chatId,
+ `<b>Kept Visible in Match Searches / በዝርዝሩ ውስጥ ክፍት ሆነዋል</b>\n\n<blockquote>You will continue appearing in compatible roommate searches on SpaceMatch Addis.\n\nከተስማሚ የቤት አጋር ፈላጊዎች ጋር መታየትዎን ይቀጥላሉ።</blockquote>`,
+ [
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ ],
+ msgId
+ );
+ return NextResponse.json({ ok: true });
+ }
+
  if (callbackData === 'seeker_final_submit') {
    const mem = await getUserMembershipStatus(chatId);
  const session = getSession(chatId);
@@ -9596,6 +9713,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  await sendOrEditCard(chatId, emptyText, [
  [{ text: 'Find a Roommate / የቤት አጋር ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON],
  ], msgId);
  return NextResponse.json({ ok: true });
  }
@@ -9708,7 +9826,8 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  }
 
  buttons.push([{ text: 'Find Another Roommate / ሌላ ፈልግ', callback_data: 'matchmaker_start' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
+ [CONTACT_DEVELOPER_BUTTON]);
 
  await sendOrEditCard(chatId, truncateTelegramHtml(msg.trim(), 4096), buttons, msgId);
  return NextResponse.json({ ok: true });
@@ -10945,6 +11064,12 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  if (text === '/my_listings' || text === '/my_posts' || text === '/status') {
  await clearSession(chatId);
  await sendMyListingsScreen(chatId);
+ return NextResponse.json({ ok: true });
+ }
+
+ if (text === '/help' || text.startsWith('/help@')) {
+ await clearSession(chatId);
+ await sendHelpGuide(chatId);
  return NextResponse.json({ ok: true });
  }
 

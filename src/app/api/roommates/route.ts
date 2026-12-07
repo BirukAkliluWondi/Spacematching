@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase-server';
 import { roommatesFeedCache } from '@/lib/cache';
 import { locationsOverlap } from '@/lib/locations';
-import { getActivePaidTelegramIds, isPaidOrAdminCandidate } from '@/lib/bot-session-store';
+import { getActivePaidTelegramIds, getAdminTelegramIdSet, isPaidOrAdminCandidate } from '@/lib/bot-session-store';
 
 export async function GET(request: Request) {
   try {
@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     const { value: cachedPool, status: cacheStatus } = await roommatesFeedCache.getOrFetchWithMeta(
       'roommates:approved_pool',
       async () => {
-        const [{ data: dbSeekers, error: rmErr }, paidIds] = await Promise.all([
+        const [{ data: dbSeekers, error: rmErr }, paidIds, adminIds] = await Promise.all([
           supabaseAdmin
             .from('roommate_profiles')
             .select('*')
@@ -23,15 +23,16 @@ export async function GET(request: Request) {
             .order('created_at', { ascending: false })
             .limit(200),
           getActivePaidTelegramIds(),
+          getAdminTelegramIdSet(),
         ]);
 
         if (rmErr) {
           throw new Error(rmErr.message);
         }
 
-        // Only surface active 3-Month Pass holders and synthetic admin/concierge seekers
+        // Only surface active 3-Month Pass non-admin seekers and synthetic client concierge listings (< 0)
         const rawRows = (dbSeekers || []).filter((r: any) =>
-          isPaidOrAdminCandidate(r.user_telegram_id, paidIds)
+          isPaidOrAdminCandidate(r.user_telegram_id, paidIds, adminIds)
         );
         const tgIds = Array.from(
           new Set(rawRows.map((r: any) => Number(r.user_telegram_id)).filter((n) => Number.isFinite(n) && n !== 0))

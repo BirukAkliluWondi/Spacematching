@@ -399,14 +399,17 @@ if (longPhotoSpacePost.length > 1000) {
 console.log('Full About Me preservation checks passed! ✅');
 
 console.log('\n--- Testing Paid-Only Candidate Filter Helper ---');
-const paidSample = new Set<number>([10001, 20002]);
-if (!isPaidOrAdminCandidate(10001, paidSample)) throw new Error('Expected paid user 10001 to pass');
-if (!isPaidOrAdminCandidate('20002', paidSample)) throw new Error('Expected paid string ID 20002 to pass');
-if (isPaidOrAdminCandidate(30003, paidSample)) throw new Error('Expected unpaid user 30003 to be excluded');
-if (!isPaidOrAdminCandidate(-1000000005, paidSample)) throw new Error('Expected synthetic admin negative ID to pass');
+const paidSample = new Set<number>([10001, 20002, 800701176]);
+const adminSample = new Set<number>([800701176]);
+if (!isPaidOrAdminCandidate(10001, paidSample, adminSample)) throw new Error('Expected paid non-admin user 10001 to pass');
+if (!isPaidOrAdminCandidate('20002', paidSample, adminSample)) throw new Error('Expected paid non-admin string ID 20002 to pass');
+if (isPaidOrAdminCandidate(800701176, paidSample, adminSample)) throw new Error('Expected paid real admin 800701176 to be excluded');
+if (isPaidOrAdminCandidate(30003, paidSample, adminSample)) throw new Error('Expected unpaid user 30003 to be excluded');
+if (!isPaidOrAdminCandidate(-1000000005, paidSample, adminSample)) throw new Error('Expected synthetic admin negative ID to pass');
 if (isPaidOrAdminCandidate(0, paidSample)) throw new Error('Expected zero ID to be excluded');
 if (isPaidOrAdminCandidate(null, paidSample)) throw new Error('Expected null ID to be excluded');
 if (isPaidOrAdminCandidate(undefined, paidSample)) throw new Error('Expected undefined ID to be excluded');
+if ('Contact Developer ↗'.length > 29) throw new Error('Contact Developer URL button must remain <= 29 chars');
 console.log('Paid-only candidate filter helper checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

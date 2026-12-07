@@ -1217,11 +1217,17 @@ export async function getActivePaidTelegramIds(): Promise<Set<number>> {
   return paidIds;
 }
 
-export function isPaidOrAdminCandidate(telegramId: unknown, paidIds: Set<number>): boolean {
+export function isPaidOrAdminCandidate(
+  telegramId: unknown,
+  paidIds: Set<number>,
+  excludedAdminIds?: Set<number>
+): boolean {
   const numericId = Number(telegramId);
   if (!Number.isFinite(numericId) || numericId === 0) return false;
   // Synthetic concierge/admin listings use negative telegram_id values (< 0)
   if (numericId < 0) return true;
+  // Never surface real administrator personal accounts as roommate search candidates
+  if (excludedAdminIds && excludedAdminIds.has(numericId)) return false;
   return paidIds.has(numericId);
 }
 
@@ -1289,6 +1295,11 @@ export async function getAdminTelegramIds(): Promise<number[]> {
       console.error('[getAdminTelegramIds] error:', err);
       return Array.from(new Set<number>([...defaultAdminIds, ...envAdmins]));
     });
+}
+
+export async function getAdminTelegramIdSet(): Promise<Set<number>> {
+  const ids = await getAdminTelegramIds();
+  return new Set<number>(ids);
 }
 
 // ---------------------------------------------------------------------------

@@ -535,6 +535,30 @@ export function FeedView({
           </div>
           )
         )}
+
+        {/* Bottom-of-Feed Developer Card (strictly placed last, never on top/landing dock) */}
+        <section className="mt-10 pt-6 border-t border-white/10">
+          <div className="rounded-3xl bg-slate-900/90 border-2 border-emerald-400/50 p-5 shadow-2xl shadow-emerald-950/40 space-y-3 text-center">
+            <p className="text-[11px] font-extrabold uppercase tracking-widest text-emerald-400">
+              Platform Developer
+            </p>
+            <h3 className="text-base font-black text-white">
+              Built by @birukadiyee
+            </h3>
+            <p className="text-xs font-medium text-slate-300 leading-relaxed">
+              Need custom Telegram bots, SaaS platforms, or want to share feedback?
+            </p>
+            <a
+              href="https://t.me/birukadiyee"
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => openBotUrl(e, 'https://t.me/birukadiyee')}
+              className="block w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950 font-black text-sm tracking-wide shadow-lg shadow-emerald-500/30 transition-all active:scale-[0.98]"
+            >
+              Contact Developer ↗
+            </a>
+          </div>
+        </section>
       </main>
 
       {/* Bottom Floating Navigation Dock */}
