@@ -409,7 +409,7 @@ if (!isPaidOrAdminCandidate(-1000000005, paidSample, adminSample)) throw new Err
 if (isPaidOrAdminCandidate(0, paidSample)) throw new Error('Expected zero ID to be excluded');
 if (isPaidOrAdminCandidate(null, paidSample)) throw new Error('Expected null ID to be excluded');
 if (isPaidOrAdminCandidate(undefined, paidSample)) throw new Error('Expected undefined ID to be excluded');
-if ('Contact Developer ↗'.length > 29) throw new Error('Contact Developer URL button must remain <= 29 chars');
+if ('Contact Bot Developer ↗'.length > 29) throw new Error('Contact Bot Developer URL button must remain <= 29 chars');
 console.log('Paid-only candidate filter helper checks passed! ✅');
 
 console.log('\nALL VERIFICATION TESTS PASSED SUCCESSFULLY! ✅');

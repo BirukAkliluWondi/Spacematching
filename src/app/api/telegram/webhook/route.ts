@@ -135,7 +135,7 @@ import {
 const ALL_SUBCITIES = [...TOP_10_ADDIS_PRESETS];
 const DEVELOPER_TELEGRAM_URL = 'https://t.me/birukadiyee';
 const CONTACT_DEVELOPER_BUTTON = {
-  text: 'Contact Developer ↗',
+  text: 'Contact Bot Developer ↗',
   url: DEVELOPER_TELEGRAM_URL,
 };
 
@@ -208,10 +208,33 @@ export async function POST(request: Request) {
    return handle ? `https://t.me/${handle}/${msgId}` : '';
  };
 
+ // Track one-time first-page /start Contact Bot Developer CTA across direct & channel entry points
+ let pendingStartDeveloperButton = false;
+
  // Helper to send requests to Telegram API with keep-alive and network timeout guard
  const sendTelegram = async (method: string, payload: Record<string, any>) => {
  if (!botToken) return null;
+ let outgoingPayload = payload;
+ let attachedStartDevBtn = false;
+ if (
+ pendingStartDeveloperButton &&
+ Number(payload?.chat_id) > 0 &&
+ (method === 'sendMessage' || method === 'sendPhoto' || method === 'editMessageText') &&
+ Array.isArray(payload?.reply_markup?.inline_keyboard)
+ ) {
+ const rows: any[][] = payload.reply_markup.inline_keyboard;
+ const alreadyHasDev = rows.some((r) => Array.isArray(r) && r.some((b) => b?.url === DEVELOPER_TELEGRAM_URL));
+ outgoingPayload = {
+ ...payload,
+ reply_markup: {
+ ...payload.reply_markup,
+ inline_keyboard: alreadyHasDev ? rows : [...rows, [CONTACT_DEVELOPER_BUTTON]],
+ },
+ };
+ attachedStartDevBtn = true;
+ }
  if (process.env.MOCK_TELEGRAM_API === 'true') {
+ if (attachedStartDevBtn) pendingStartDeveloperButton = false;
  return { ok: true, result: { message_id: 9999 } };
  }
  try {
@@ -221,10 +244,14 @@ export async function POST(request: Request) {
  'Content-Type': 'application/json',
  'Connection': 'keep-alive',
  },
- body: JSON.stringify(payload),
+ body: JSON.stringify(outgoingPayload),
  signal: AbortSignal.timeout(8000),
  });
- return await res.json();
+ const json = await res.json();
+ if (attachedStartDevBtn && json?.ok) {
+ pendingStartDeveloperButton = false;
+ }
+ return json;
  } catch (err) {
  console.error(`Telegram API error (${method}):`, err);
  return null;
@@ -274,7 +301,12 @@ export async function POST(request: Request) {
         formData.append('parse_mode', 'HTML');
       }
       if (keyboard) {
-        formData.append('reply_markup', JSON.stringify({ inline_keyboard: keyboard }));
+        const shouldAttachDev =
+          pendingStartDeveloperButton &&
+          chatId > 0 &&
+          !keyboard.some((r) => Array.isArray(r) && r.some((b) => b?.url === DEVELOPER_TELEGRAM_URL));
+        const finalKeyboard = shouldAttachDev ? [...keyboard, [CONTACT_DEVELOPER_BUTTON]] : keyboard;
+        formData.append('reply_markup', JSON.stringify({ inline_keyboard: finalKeyboard }));
       }
 
       const res = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
@@ -283,10 +315,15 @@ export async function POST(request: Request) {
         signal: AbortSignal.timeout(10000),
       });
       const data = await res.json();
-      if (data?.ok && data.result?.photo && cacheKey) {
-        const largestPhoto = data.result.photo.at(-1);
-        if (largestPhoto?.file_id) {
-          _telegramFileIdCache.set(cacheKey, largestPhoto.file_id);
+      if (data?.ok) {
+        if (pendingStartDeveloperButton && keyboard && chatId > 0) {
+          pendingStartDeveloperButton = false;
+        }
+        if (data.result?.photo && cacheKey) {
+          const largestPhoto = data.result.photo.at(-1);
+          if (largestPhoto?.file_id) {
+            _telegramFileIdCache.set(cacheKey, largestPhoto.file_id);
+          }
         }
       }
       return data;
@@ -3397,13 +3434,11 @@ ${postPreview}
 
 • <b>አማርኛ (Amharic):</b> የተፈጥሮና ቀጥተኛ የአማርኛ ቋንቋ
 • <b>English:</b> Standard English interface
-
-<b>Built by @birukadiyee</b>`.trim();
+ `.trim();
  const keyboard = [
  [{ text: 'አማርኛ (Amharic)', callback_data: 'set_lang:am' }],
  [{ text: 'English', callback_data: 'set_lang:en' }],
  [{ text: 'Cancel / ሰርዝ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ];
  return await sendOrEditCard(chatId, text, keyboard, messageIdToEdit);
  };
@@ -3646,12 +3681,9 @@ ${postPreview}
  ? ` Chat with Coordinator / ከአስተዳዳሪ ጋር አውራ (@${cleanHandle}) ↗`
  : ` Open Chat with ${displayName.split(' ')[0]} / በቴሌግራም አውራ ↗`;
 
- const markup = {
- inline_keyboard: [
- ...(cleanHandle ? [[{ text: buttonText, url: `https://t.me/${cleanHandle}` }]] : []),
- [CONTACT_DEVELOPER_BUTTON],
- ],
- };
+ const markup = cleanHandle
+ ? { inline_keyboard: [[{ text: buttonText, url: `https://t.me/${cleanHandle}` }]] }
+ : undefined;
 
  return { text: msg, cleanHandle, displayName, normalizedPhone, markup, isConcierge };
  };
@@ -3912,7 +3944,6 @@ Your real name, phone number, and Telegram handle remain 100% private. Once appr
  [{ text: 'Find Matches / አጋሮችን ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ];
 
  if (ENABLE_DYNAMIC_START_IMAGE) {
@@ -4086,7 +4117,6 @@ Direct contact details stay protected. Once approved, your space listing will be
     [{ text: 'Find Matches / አጋሮችን ፈልግ >', callback_data: 'matchmaker_start' }],
     [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
     [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-    [CONTACT_DEVELOPER_BUTTON],
   ];
 
   if (ENABLE_DYNAMIC_START_IMAGE) {
@@ -4686,7 +4716,6 @@ Admin Reference: User ${userIdentifier} (<code>${chatId}</code>)
  [
  [{ text: 'Find Others / ሌሎችን ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  messageIdToEdit
  );
@@ -4939,8 +4968,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
     // Strict Grid Symmetry: 2-Column Action Grid
     buttons.push([{ text: 'Find Roommates / የቤት አጋር ፈልግ >', callback_data: 'search_roommate_start' }],
-    [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
-    [CONTACT_DEVELOPER_BUTTON]);
+    [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
 
     let cardMessageId: number | undefined;
 
@@ -4970,13 +4998,12 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Helper: Platform Help & User Guide
  const sendHelpGuide = async (chatId: number, messageIdToEdit?: number) => {
-    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Phone / ስልክ:</b> One-tap phone verification keeps matches genuine.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /help — Help & Developer / እገዛ\n• /cancel — Reset / ሰርዝ\n\n<b>💻 DEVELOPED BY @birukadiyee</b>\n<blockquote>Need custom Telegram bots, SaaS platforms, or feedback? Reach the developer directly below.</blockquote>`.trim();
+    const guideText = `<b>User Guide / የተጠቃሚ መመሪያ</b>\n\n<blockquote>SpaceMatch connects roommates in Addis Ababa.\nስፔስማች በአዲስ አበባ የቤት አጋሮችን ያገናኛል።</blockquote>\n\n<b>How it works / እንዴት ይሰራል:</b>\n1. <b>Search / ፈልግ:</b> Browse roommates by area and budget.\n2. <b>Post / ለጥፍ:</b> Share your profile to get matches.\n3. <b>Phone / ስልክ:</b> One-tap phone verification keeps matches genuine.\n4. <b>Pass / አባልነት:</b> 3-month pass (100 ETB) unlocks unlimited requests.\n\n<b>Commands / ትዕዛዞች:</b>\n• /start — Welcome Menu / ዋና ማውጫ\n• /my_listings — Manage Listings / ማስታወቂያዎቼ\n• /status — Account Status / ሁኔታ\n• /cancel — Reset / ሰርዝ`.trim();
 
  const keyboard = [
  [{ text: 'Find a Roommate / የቤት አጋር ፈልግ', callback_data: 'matchmaker_start' }],
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_profile_start' }],
  [{ text: 'Back to Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, guideText, keyboard, messageIdToEdit);
@@ -5872,7 +5899,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_branch_seeker' }],
  [{ text: 'Try Again / እንደገና ሞክር', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, emptyText, emptyKeyboardRows, messageIdToEdit);
@@ -5973,7 +5999,6 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_branch_seeker' }],
  [{ text: 'Change Filters / መስፈርቶችን ቀይር', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ];
 
  await sendOrEditCard(chatId, noMatchesText, noMatchesKeyboardRows, messageIdToEdit);
@@ -6041,8 +6066,7 @@ ${cleanTraitsForMatch ? `\n<blockquote>"${escapeHtml(cleanTraitsForMatch)}"</blo
 
  // Row 3 (2-Column Action Grid): Refine & Main Menu
  inlineKeyboardRows.push([{ text: 'Refine Filters / አጣራ', callback_data: 'matchmaker_start' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON]);
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
 
  await sendOrEditCard(chatId, matchCardText, inlineKeyboardRows, messageIdToEdit);
  };
@@ -8874,7 +8898,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [{ text: 'Post Profile / መረጃዬን ልለጥፍ', callback_data: 'post_profile_start' }],
  [{ text: 'My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9448,7 +9471,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Post New / አዲስ ልጠፍ', callback_data: 'post_profile_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9464,7 +9486,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [
  [{ text: 'View My Listings / ማስታወቂያዎቼ', callback_data: 'my_listings' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9521,7 +9542,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9540,7 +9560,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  `<b>Kept Visible in Match Searches / በዝርዝሩ ውስጥ ክፍት ሆነዋል</b>\n\n<blockquote>You will continue appearing in compatible roommate searches on SpaceMatch Addis.\n\nከተስማሚ የቤት አጋር ፈላጊዎች ጋር መታየትዎን ይቀጥላሉ።</blockquote>`,
  [
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  msgId
  );
@@ -9726,7 +9745,6 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  await sendOrEditCard(chatId, emptyText, [
  [{ text: 'Find a Roommate / የቤት አጋር ፈልግ >', callback_data: 'matchmaker_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ], msgId);
  return NextResponse.json({ ok: true });
  }
@@ -9839,8 +9857,7 @@ Your anonymous listing (<code>#${escapeHtml(liveCode)}</code>) has been reviewed
  }
 
  buttons.push([{ text: 'Find Another Roommate / ሌላ ፈልግ', callback_data: 'matchmaker_start' }],
- [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON]);
+ [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }]);
 
  await sendOrEditCard(chatId, truncateTelegramHtml(msg.trim(), 4096), buttons, msgId);
  return NextResponse.json({ ok: true });
@@ -10462,6 +10479,7 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  }
 
  if (text.startsWith('/start') || text === '/start') {
+ pendingStartDeveloperButton = true;
  await clearSession(chatId);
 
  // ── NEW: Deep-link from channel button → /start req_<display_code> ──
@@ -11356,7 +11374,6 @@ Would you like to mark this channel post as <b>CLOSED / MATCHED</b>?
  inline_keyboard: [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  });
  }
@@ -13921,7 +13938,6 @@ All administrators of this channel can now use bot admin features, and approved 
  inline_keyboard: [
  [{ text: 'Search / የቤት አጋር ፈልግልኝ >', callback_data: 'search_roommate_start' }],
  [{ text: 'Main Menu / ዋና ማውጫ', callback_data: 'nav_start' }],
- [CONTACT_DEVELOPER_BUTTON],
  ],
  });
  }
